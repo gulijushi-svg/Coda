@@ -44,12 +44,14 @@ enum UnblockResolver {
         _ track: Track,
         quality: AudioQuality,
         excluding excluded: Set<AudioSourceID> = [],
-        purpose: Purpose = .playback
+        purpose: Purpose = .playback,
+        importedOnly: Bool = false
     ) async -> Resolution {
         let query = UnblockQuery(track: track)
         let origin = AudioSourceID(platform: query.origin)
         var usable: [any UnblockSource] = []
-        for source in parallelSources where source.id != origin && !excluded.contains(source.id) {
+        for source in parallelSources where source.id != origin && !excluded.contains(source.id)
+            && (!importedOnly || source.id.isImported) {
             if await source.isAvailable() { usable.append(source) }
         }
         let ordered = await order(usable)
@@ -66,7 +68,7 @@ enum UnblockResolver {
             }
         }
 
-        guard purpose == .playback, lastSource.id != origin, !excluded.contains(lastSource.id),
+        guard purpose == .playback, !importedOnly, lastSource.id != origin, !excluded.contains(lastSource.id),
               !Task.isCancelled, await lastSource.isAvailable()
         else { return Resolution(source: nil, attemptedSources: attempted, failures: failures) }
         attempted.insert(lastSource.id)
