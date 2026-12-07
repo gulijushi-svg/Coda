@@ -3,7 +3,11 @@
 每个版本必须在此记录变更；发布流程会提取对应版本的段落，作为 GitHub Release
 正文并渲染进 Sparkle appcast 的更新说明。段落格式：`## <版本号> - <日期>`，条目必须写成单行。
 
-## 0.1.16 - 2026-12-07
+## 0.1.17 - 2026-12-08
+
+- Playback uses imported custom sources only; official sources are no longer requested.
+
+  ## 0.1.16 - 2026-12-07
 
 - 修复 QQ 音乐专辑图全部下载原图的问题：按尺寸选规格、不再重复下载，歌单和播放页加载更快
 
