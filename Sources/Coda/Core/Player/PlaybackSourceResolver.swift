@@ -112,27 +112,23 @@ enum PlaybackSourceResolver {
         }
     }
 
-    /// - Parameter official: the platform's answer when the caller already has
-    ///   it; pass a failed one to go straight to the other sources.
+    /// Custom build: official platform streams are removed from playback.
+    /// Only the user's imported sources (e.g. 聆澜) resolve a playable URL;
+    /// the platforms still serve search, login and playlists. No fallback:
+    /// a song the imported sources cannot serve does not play.
     static func resolve(_ track: Track, official known: Official? = nil,
                         excluding excluded: Set<AudioSourceID> = [],
                         purpose: UnblockResolver.Purpose = .playback) async -> Resolution {
-        let official: Official
-        if let known { official = known } else { official = await Self.official(track) }
-        let url = official.data?.url.flatMap { track.playbackURL($0) }
-        var failure = PlaybackFailure(platform: platformName(track), official: reason(official, url: url, track: track))
-        if let url, official.data?.freeTrialInfo == nil {
-            return Resolution(url: url, data: official.data, failure: failure)
-        }
+        var failure = PlaybackFailure(platform: platformName(track), official: nil)
         let replacement = await UnblockResolver.resolve(
             track, quality: SettingsManager.shared.preferredPlaybackQuality,
-            excluding: excluded, purpose: purpose)
+            excluding: excluded, purpose: purpose, importedOnly: true)
         failure.sources = replacement.failures
         if let source = replacement.source {
             return Resolution(url: source.url, unblock: source,
                               attemptedSources: replacement.attemptedSources, failure: failure)
         }
-        return Resolution(url: url, data: url == nil ? nil : official.data,
+        return Resolution(url: nil, data: nil,
                           attemptedSources: replacement.attemptedSources, failure: failure)
     }
 
