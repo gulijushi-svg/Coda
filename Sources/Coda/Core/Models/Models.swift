@@ -582,10 +582,33 @@ extension String {
             }
             components.path = components.path.replacingOccurrences(of: "{size}", with: String(size))
         } else if host == "y.gtimg.cn" || host.hasSuffix(".qpic.cn") {
-            // QQ CDN supports the original T00xM000 resource; bound the local
-            // decode rather than asking for unsupported arbitrary R sizes.
-            components.path = components.path.replacingOccurrences(
-                of: #"(T00[12])R\d+x\d+(M000)"#, with: "$1$2", options: .regularExpression)
+            // QQ CDN serves fixed R-size buckets; pick the smallest bucket
+            // covering the request instead of stripping the size and
+            // downloading the multi-MB original for every thumbnail.
+            // Tencent ignores NetEase's `param=`, so return without it —
+            // otherwise each requested size re-downloads the same original
+            // and the variants never share a cache entry.
+            let bucket: Int?
+            if size <= 150 { bucket = 150 }
+            else if size <= 300 { bucket = 300 }
+            else if size <= 500 { bucket = 500 }
+            else if size <= 1024 { bucket = 800 }
+            else { bucket = nil }
+            if let bucket {
+                components.path = components.path.replacingOccurrences(
+                    of: #"(T00[12])(R\d+x\d+)?(M000)"#,
+                    with: "$1R\(bucket)x\(bucket)$3", options: .regularExpression)
+            } else {
+                components.path = components.path.replacingOccurrences(
+                    of: #"(T00[12])R\d+x\d+(M000)"#, with: "$1$2", options: .regularExpression)
+            }
+            if let query = components.percentEncodedQuery {
+                let kept = query.components(separatedBy: "&").filter {
+                    $0.components(separatedBy: "=").first?.removingPercentEncoding != "param"
+                }
+                components.percentEncodedQuery = kept.isEmpty ? nil : kept.joined(separator: "&")
+            }
+            return components.url
         }
         if Self.isByteDanceImageHost(host) {
             #if os(macOS)
