@@ -213,6 +213,11 @@ struct ArtistDetailView: View {
                 player.play(tracks: hotSongs, source: .artist(artistID),
                             context: .artist(id: artistID, name: artist.name))
             },
+            onShuffle: {
+                if !player.shuffleEnabled { player.toggleShuffle() }
+                player.play(tracks: hotSongs.shuffled(), source: .artist(artistID),
+                            context: .artist(id: artistID, name: artist.name))
+            },
             saveAccessibilityLabel: isFollowed ? String(localized: "取消关注歌手") : String(localized: "关注歌手"),
             saveAccessibilityIdentifier: "artistFollow",
             horizontalPadding: horizontalPadding
