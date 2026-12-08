@@ -122,6 +122,18 @@ enum PlaybackSourceResolver {
     static func resolve(_ track: Track, official known: Official? = nil,
                         excluding excluded: Set<AudioSourceID> = [],
                         purpose: UnblockResolver.Purpose = .playback) async -> Resolution {
+        if purpose == .playback, excluded.isEmpty, known == nil, let hit = cached(track) {
+            cachedResolutions[track.id] = nil
+            return hit
+        }
+        let resolution = await resolveUncached(track, official: known, excluding: excluded, purpose: purpose)
+        if purpose == .playback { store(resolution, for: track) }
+        return resolution
+    }
+
+    private static func resolveUncached(_ track: Track, official known: Official? = nil,
+                                        excluding excluded: Set<AudioSourceID> = [],
+                                        purpose: UnblockResolver.Purpose = .playback) async -> Resolution {
         if track.platformSong?.source == .qishui {
             let official: Official
             if let known { official = known } else { official = await Self.official(track) }
@@ -151,22 +163,54 @@ enum PlaybackSourceResolver {
                           attemptedSources: replacement.attemptedSources, failure: failure)
     }
 
-    /// Imported sources first; when they cannot serve the song, quietly
-    /// match it on the other platforms (and Qishui last) instead of
-    /// failing. The listener asked for no failure notice, just playback.
+    /// Imported sources and the other platforms look at the same time
+    /// (Qishui still last). Imported sources keep a short head start: one
+    /// that answers within the window wins, but a slow script no longer
+    /// blocks a ready platform stream for its whole timeout — that wait
+    /// was the long pause on every track switch. The listener asked for
+    /// no failure notice, just playback.
     private static func importedThenPlatforms(_ track: Track, excluding excluded: Set<AudioSourceID>,
                                               purpose: UnblockResolver.Purpose) async -> UnblockResolver.Resolution {
-        let quality = SettingsManager.shared.preferredPlaybackQuality
-        let imported = await UnblockResolver.resolve(
-            track, quality: quality, excluding: excluded, purpose: purpose, importedOnly: true)
-        if imported.source != nil { return imported }
-        let platforms = await UnblockResolver.resolve(
-            track, quality: quality,
-            excluding: excluded.union(imported.attemptedSources), purpose: purpose)
-        return UnblockResolver.Resolution(
-            source: platforms.source,
-            attemptedSources: imported.attemptedSources.union(platforms.attemptedSources),
-            failures: imported.failures + platforms.failures)
+        await UnblockResolver.resolve(
+            track, quality: SettingsManager.shared.preferredPlaybackQuality,
+            excluding: excluded, purpose: purpose, preferenceWindow: 4)
+    }
+
+    // MARK: - Next-track prefetch
+
+    /// Resolved streams kept briefly so switching to the next track (or
+    /// back) does not repeat the whole source lookup. Stream URLs expire,
+    /// so entries live minutes, not hours.
+    private static var cachedResolutions: [Int: (resolution: Resolution, quality: AudioQuality, date: Date)] = [:]
+    private static var prefetching: Set<Int> = []
+
+    private static func cached(_ track: Track) -> Resolution? {
+        guard let entry = cachedResolutions[track.id],
+              entry.quality == SettingsManager.shared.preferredPlaybackQuality,
+              Date().timeIntervalSince(entry.date) < 8 * 60 else { return nil }
+        return entry.resolution
+    }
+
+    private static func store(_ resolution: Resolution, for track: Track) {
+        guard resolution.url != nil else { return }
+        if cachedResolutions.count > 20 {
+            cachedResolutions = cachedResolutions.filter { Date().timeIntervalSince($0.value.date) < 8 * 60 }
+        }
+        cachedResolutions[track.id] = (resolution, SettingsManager.shared.preferredPlaybackQuality, Date())
+    }
+
+    /// Resolve the likely next track while the current one plays, so the
+    /// switch only has to open the stream. Delayed a little so it does
+    /// not compete with the current track's first buffering.
+    static func prefetch(_ track: Track) {
+        guard cached(track) == nil, !prefetching.contains(track.id) else { return }
+        prefetching.insert(track.id)
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            let resolution = await resolve(track, purpose: .prefetch)
+            prefetching.remove(track.id)
+            store(resolution, for: track)
+        }
     }
 
     static func platformName(_ track: Track) -> String {

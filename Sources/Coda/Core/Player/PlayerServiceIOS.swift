@@ -1691,6 +1691,15 @@ final class PlayerService: ObservableObject {
     private func itemBecameReady(generation: Int) {
         guard generation == resolveGeneration else { return }
         consecutiveFailures = 0
+        // Resolve the next track's stream now, while this one plays, so
+        // switching does not wait on the source lookup.
+        if repeatMode != .one {
+            let next = playNextList.first
+                ?? (activeQueue.indices.contains(currentIndex + 1) ? activeQueue[currentIndex + 1] : nil)
+            if let next, next.id != currentTrack?.id {
+                PlaybackSourceResolver.prefetch(next)
+            }
+        }
     }
 
     /// A NetEase stream or a cached file failed. The song gets one reload,
