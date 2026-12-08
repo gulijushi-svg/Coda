@@ -37,6 +37,11 @@ final class AudioPlaybackDeck: NSObject {
     private var finishedPosition: TimeInterval?
     private var initialSeek: TimeInterval?
     private var isSeeking = false
+    /// Bumped on every seek/load/clear so a stale seek completion (rapid
+    /// scrubbing, or AVPlayer cancelling the previous seek with
+    /// finished=false) cannot flip state or leave `isSeeking` stuck on,
+    /// which froze the progress clock after dragging lossless streams.
+    private var seekGeneration = 0
     private var wantsPlayback = false
     private var playbackRate: Float = 1
     private var steadyBufferDuration: TimeInterval = 30
@@ -160,10 +165,20 @@ final class AudioPlaybackDeck: NSObject {
         isSeeking = true
         finishedPosition = nil
         transition(to: .loading)
-        let target = CMTime(seconds: max(seconds, 0), preferredTimescale: 600)
+        seekGeneration += 1
+        let generation = seekGeneration
+        // Clamp inside the media: seeking at/past the end of a FLAC stream
+        // can land past the last frame and never report completion.
+        var clamped = max(seconds, 0)
+        if let duration = playerItem?.duration.seconds, duration.isFinite, duration > 0 {
+            clamped = min(clamped, max(duration - 0.05, 0))
+        }
+        let target = CMTime(seconds: clamped, preferredTimescale: 600)
         player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             Task { @MainActor in
-                guard let self, finished else { return }
+                guard let self, generation == self.seekGeneration else { return }
+                // finished=false with no newer seek means AVPlayer gave up;
+                // still clear the seeking flag or the clock stays frozen.
                 self.isSeeking = false
                 if self.wantsPlayback {
                     self.player?.playImmediately(atRate: self.playbackRate)
@@ -171,12 +186,13 @@ final class AudioPlaybackDeck: NSObject {
                 } else {
                     self.transition(to: .paused)
                 }
-                self.onSeekCompleted?()
+                if finished { self.onSeekCompleted?() }
             }
         }
     }
 
     func clear() {
+        seekGeneration += 1
         itemID = nil
         itemIdentifier = nil
         source = nil
