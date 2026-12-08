@@ -45,7 +45,8 @@ enum UnblockResolver {
         quality: AudioQuality,
         excluding excluded: Set<AudioSourceID> = [],
         purpose: Purpose = .playback,
-        importedOnly: Bool = false
+        importedOnly: Bool = false,
+        preferenceWindow: TimeInterval = UnblockResolver.preferenceWindow
     ) async -> Resolution {
         let query = UnblockQuery(track: track)
         let origin = AudioSourceID(platform: query.origin)
@@ -59,7 +60,7 @@ enum UnblockResolver {
         var attempted = Set<AudioSourceID>()
         var failures: [Failure] = []
         if !ordered.isEmpty {
-            let (winner, failed) = await race(ordered, query: query, quality: quality)
+            let (winner, failed) = await race(ordered, query: query, quality: quality, preferenceWindow: preferenceWindow)
             failures = failed
             attempted.formUnion(failed.map(\.source))
             if let winner {
