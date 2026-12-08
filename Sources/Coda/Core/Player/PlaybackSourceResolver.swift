@@ -131,9 +131,7 @@ enum PlaybackSourceResolver {
             if let url, official.data?.freeTrialInfo == nil {
                 return Resolution(url: url, data: official.data, failure: failure)
             }
-            let replacement = await UnblockResolver.resolve(
-                track, quality: SettingsManager.shared.preferredPlaybackQuality,
-                excluding: excluded, purpose: purpose, importedOnly: true)
+            let replacement = await importedThenPlatforms(track, excluding: excluded, purpose: purpose)
             failure.sources = replacement.failures
             if let source = replacement.source {
                 return Resolution(url: source.url, unblock: source,
@@ -143,9 +141,7 @@ enum PlaybackSourceResolver {
                               attemptedSources: replacement.attemptedSources, failure: failure)
         }
         var failure = PlaybackFailure(platform: platformName(track), official: nil)
-        let replacement = await UnblockResolver.resolve(
-            track, quality: SettingsManager.shared.preferredPlaybackQuality,
-            excluding: excluded, purpose: purpose, importedOnly: true)
+        let replacement = await importedThenPlatforms(track, excluding: excluded, purpose: purpose)
         failure.sources = replacement.failures
         if let source = replacement.source {
             return Resolution(url: source.url, unblock: source,
@@ -153,6 +149,24 @@ enum PlaybackSourceResolver {
         }
         return Resolution(url: nil, data: nil,
                           attemptedSources: replacement.attemptedSources, failure: failure)
+    }
+
+    /// Imported sources first; when they cannot serve the song, quietly
+    /// match it on the other platforms (and Qishui last) instead of
+    /// failing. The listener asked for no failure notice, just playback.
+    private static func importedThenPlatforms(_ track: Track, excluding excluded: Set<AudioSourceID>,
+                                              purpose: UnblockResolver.Purpose) async -> UnblockResolver.Resolution {
+        let quality = SettingsManager.shared.preferredPlaybackQuality
+        let imported = await UnblockResolver.resolve(
+            track, quality: quality, excluding: excluded, purpose: purpose, importedOnly: true)
+        if imported.source != nil { return imported }
+        let platforms = await UnblockResolver.resolve(
+            track, quality: quality,
+            excluding: excluded.union(imported.attemptedSources), purpose: purpose)
+        return UnblockResolver.Resolution(
+            source: platforms.source,
+            attemptedSources: imported.attemptedSources.union(platforms.attemptedSources),
+            failures: imported.failures + platforms.failures)
     }
 
     static func platformName(_ track: Track) -> String {
