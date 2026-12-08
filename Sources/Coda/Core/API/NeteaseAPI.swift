@@ -806,10 +806,16 @@ enum NeteaseAPI {
 
     /// The playback endpoint can already return the best available resource for
     /// a higher request. Probe intermediate tiers only if they can improve it.
+    /// `alwaysHighest` is the 期望音质 slider's 最高 stop: probe every tier
+    /// from the master down and keep the highest that actually serves.
+    /// Asking for `.jymaster` without it is 母带： master first, downgrading
+    /// only when no master stream exists. `preferAtmos` （优先全景声） puts
+    /// the 沉浸环绕声 tier first, falling back to the expected quality.
     static func preferredSongURL(id: Int, quality: AudioQuality, alwaysHighest: Bool,
+                                 preferAtmos: Bool = false,
                                  using client: NeteaseClient = .shared) async throws -> SongURLData? {
         if let owner = await MusicProviderContext.shared.route(for: id) {
-            return try await MusicProviderContext.scope(owner) { try await preferredSongURL(id: id, quality: quality, alwaysHighest: alwaysHighest, using: client) }
+            return try await MusicProviderContext.scope(owner) { try await preferredSongURL(id: id, quality: quality, alwaysHighest: alwaysHighest, preferAtmos: preferAtmos, using: client) }
         }
         let context = MusicProviderContext.shared
         let ticket = context.ticket
@@ -819,7 +825,13 @@ enum NeteaseAPI {
         let ranks = AudioQuality.allCases
         let basic: [AudioQuality] = [.hires, .lossless, .exhigh, .higher, .standard]
         let selectedRank = ranks.firstIndex(of: quality) ?? 0
-        let candidates = alwaysHighest ? basic : [quality] + basic.filter { (ranks.firstIndex(of: $0) ?? 0) < selectedRank }
+        var candidates = alwaysHighest
+            ? [.jymaster, .jyeffect, .sky] + basic
+            : [quality] + basic.filter { (ranks.firstIndex(of: $0) ?? 0) < selectedRank }
+        if preferAtmos {
+            candidates.removeAll { $0 == .sky }
+            candidates.insert(.sky, at: 0)
+        }
         var best: SongURLData?
         var refused: SongURLData?
         var bestRank = -1
