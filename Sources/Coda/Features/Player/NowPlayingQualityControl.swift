@@ -32,7 +32,7 @@ struct NowPlayingQualityControl: View {
     }
 
     private func qualityTitle(_ quality: AudioQuality) -> String {
-        account.provider(for: player.currentTrack?.id) == .qishui ? quality.displayName : AudioQualityOption.unifiedTitle(quality: quality)
+        account.provider(for: player.currentTrack?.id) == .qishui ? gearName(quality) : AudioQualityOption.unifiedTitle(quality: quality)
     }
 
     private var badgeQuality: AudioQuality? {
@@ -76,7 +76,9 @@ struct NowPlayingQualityControl: View {
                     options.append(servedOption ?? .init(quality: currentQuality, title: currentQuality.displayName))
                 }
             }
-            return options.sorted { (AudioQuality.allCases.firstIndex(of: $0.quality) ?? 0) < (AudioQuality.allCases.firstIndex(of: $1.quality) ?? 0) }
+            // YinDuo/Qishui gear order: 全景声 first, then master/studio.
+            let gearOrder: [AudioQuality] = [.sky, .jymaster, .hires, .jyeffect, .lossless, .exhigh, .higher, .standard]
+            return options.sorted { (gearOrder.firstIndex(of: $0.quality) ?? 99) < (gearOrder.firstIndex(of: $1.quality) ?? 99) }
         }
         return AudioQualityOption.unified(qualities)
     }
@@ -125,8 +127,143 @@ struct NowPlayingQualityControl: View {
         .sheet(isPresented: $showsQualitySheet) { qualitySheet }
     }
 
-    /// Beans-style horizontal capsule picker for the quality tiers.
+    /// Qishui's own gear sheet (YinDuo layout), unless an imported source
+    /// is serving the track — then its tiers apply instead.
+    private var isQishuiSheet: Bool {
+        !playsExternalSource && account.provider(for: player.currentTrack?.id) == .qishui
+    }
+
     private var qualitySheet: some View {
+        Group {
+            if isQishuiSheet { qishuiGearSheet } else { capsuleSheet }
+        }
+        #if os(iOS)
+        .presentationDetents(isQishuiSheet ? [.fraction(0.72)] : [.height(190)])
+        .presentationDragIndicator(.visible)
+        #else
+        .frame(width: 460, height: isQishuiSheet ? 560 : 190)
+        #endif
+    }
+
+    /// Dark gear list: 自动选择， then the tiers this song actually serves
+    /// with their measured kbps/format. Picking one persists `qishuiGear`
+    /// and re-resolves the current song at that tier (highest below it
+    /// when the song does not serve it).
+    private var qishuiGearSheet: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                gearRow(name: String(localized: "自动选择"),
+                        detail: String(localized: "极高音质，起播最快"),
+                        premium: false, selected: settings.qishuiGear == .auto) {
+                    pickGear(.auto)
+                }
+                ForEach(options) { option in
+                    gearRow(name: gearName(option.quality),
+                            detail: gearDetail(option),
+                            premium: [.sky, .jymaster, .hires, .jyeffect, .lossless].contains(option.quality),
+                            selected: settings.qishuiGear == QishuiGear(option.quality)) {
+                        pickGear(QishuiGear(option.quality))
+                    }
+                }
+                if loading {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small).tint(.white)
+                        Text("正在获取音质…").foregroundStyle(.white.opacity(0.6))
+                    }
+                    .font(Theme.Typography.caption)
+                    .padding(.vertical, 14)
+                } else if failed {
+                    Button("重新获取音质列表") { Task { await loadQualities() } }
+                        .font(Theme.Typography.caption.weight(.semibold))
+                        .foregroundStyle(Color(red: 0.35, green: 0.8, blue: 1))
+                        .padding(.vertical, 14)
+                }
+                Text("全景声、录音室音质不能叠加音效（汽水同规则）。高清臻音 / 超清母带只有部分歌曲有，这首没下发就不显示。")
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.55))
+                    .padding(.top, 18)
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 26)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Color(white: 0.13).ignoresSafeArea())
+    }
+
+    private func gearRow(name: String, detail: String, premium: Bool,
+                         selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 8) {
+                        Text(name)
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(premium ? Color.yellow : Color.white)
+                        if premium {
+                            Text("SVIP")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.white.opacity(0.22), in: RoundedRectangle(cornerRadius: 5))
+                        }
+                    }
+                    if !detail.isEmpty {
+                        Text(detail)
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                }
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(Color(red: 0.2, green: 0.75, blue: 1), in: Circle())
+                }
+            }
+            .padding(.vertical, 13)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func pickGear(_ gear: QishuiGear) {
+        settings.qishuiGear = gear
+        showsQualitySheet = false
+        Task { await player.switchAudioQuality(to: gear.audioQuality, alwaysHighest: false) }
+    }
+
+    private func gearName(_ quality: AudioQuality) -> String {
+        switch quality {
+        case .sky: return String(localized: "全景声")
+        case .jymaster: return String(localized: "超清母带")
+        case .hires: return String(localized: "录音室音质")
+        case .jyeffect: return String(localized: "高清臻音")
+        case .lossless: return String(localized: "无损音质")
+        case .exhigh: return String(localized: "极高音质")
+        case .higher: return String(localized: "较高音质")
+        case .standard: return String(localized: "标准音质")
+        }
+    }
+
+    private func gearDetail(_ option: AudioQualityOption) -> String {
+        let stream = [option.bitrateKbps.map { "\($0)k" }, option.format]
+            .compactMap { $0 }.joined(separator: " ")
+        let blurb: String
+        switch option.quality {
+        case .sky: blurb = String(localized: "无损全面升级，沉浸式空间环绕音感")
+        case .hires: blurb = String(localized: "还原录音室效果，更通透纯净")
+        case .lossless: blurb = String(localized: "真无损，官方出品，原汁原味")
+        default: blurb = ""
+        }
+        return [blurb, stream].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// Beans-style horizontal capsule picker for the quality tiers.
+    private var capsuleSheet: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("音质").font(Theme.Typography.cardTitle)
             ScrollView(.horizontal, showsIndicators: false) {
@@ -168,12 +305,6 @@ struct NowPlayingQualityControl: View {
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
         .sourcePageBackground()
-        #if os(iOS)
-        .presentationDetents([.height(190)])
-        .presentationDragIndicator(.visible)
-        #else
-        .frame(width: 460, height: 190)
-        #endif
     }
 
     private func qualityCapsule(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
