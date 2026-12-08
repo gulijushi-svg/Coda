@@ -258,6 +258,7 @@ struct PlaylistPrimaryActions<More: View>: View {
     let isSaving: Bool
     let onToggleSaved: () -> Void
     let onPlayAll: () -> Void
+    var onShuffle: (() -> Void)? = nil
     var leadingIcon: String? = nil
     var primaryTitle: LocalizedStringKey = "播放"
     var primaryIcon: String? = "play.fill"
@@ -318,6 +319,19 @@ struct PlaylistPrimaryActions<More: View>: View {
             }
             .disabled(!canPlay)
 
+            if let onShuffle {
+                Button(action: onShuffle) {
+                    Label("随机播放", systemImage: "shuffle")
+                        .font(Theme.Typography.cardTitle)
+                        .frame(minWidth: 116, maxWidth: .infinity)
+                        .frame(height: PlaylistActionMetrics.height)
+                        .compatGlass(interactive: true, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .disabled(!canPlay)
+                .accessibilityIdentifier("playlistShufflePlay")
+            }
+
             more()
                 #if os(macOS)
                 .menuStyle(.button)
@@ -327,7 +341,7 @@ struct PlaylistPrimaryActions<More: View>: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(.primary)
-        .frame(maxWidth: 328)
+        .frame(maxWidth: onShuffle == nil ? 328 : 560)
         .padding(.horizontal, horizontalPadding ?? (usesWideDetailHeader ? 0 : phoneLayout.contentInset))
     }
 }

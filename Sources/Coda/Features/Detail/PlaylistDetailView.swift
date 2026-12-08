@@ -334,6 +334,11 @@ struct PlaylistDetailView: View {
                 player.play(tracks: playable, source: detail.playSource,
                             context: .playlist(id: playlistID, name: detail.name))
             },
+            onShuffle: {
+                if !player.shuffleEnabled { player.toggleShuffle() }
+                player.play(tracks: playable.shuffled(), source: detail.playSource,
+                            context: .playlist(id: playlistID, name: detail.name))
+            },
             horizontalPadding: horizontalPadding
         ) {
             playlistMoreMenu(detail)
