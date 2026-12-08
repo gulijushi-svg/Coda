@@ -42,6 +42,9 @@ struct DownloadedMusicView: View {
                                            isSelecting = true
                                        }, downloadTaskCount: pendingCount, openDownloadTasks: {
                                            openDestination(.downloadTasks)
+                                       }, shuffle: {
+                                           if !player.shuffleEnabled { player.toggleShuffle() }
+                                           player.play(tracks: displayed.shuffled(), source: .none)
                                        }) {
                         player.play(tracks: displayed, source: .none)
                     }
@@ -181,6 +184,7 @@ struct DownloadedMusicView: View {
     private func actionRow(tracks: [Track]) -> some View {
         HStack(spacing: Theme.Spacing.small) {
             downloadQueueButton
+            shuffleButton(tracks: tracks)
             playAllButton(tracks: tracks)
         }
         .fixedSize(horizontal: true, vertical: false)
@@ -188,6 +192,24 @@ struct DownloadedMusicView: View {
 
     private var downloadQueueButton: some View {
         DownloadTasksButton(count: pendingCount, compact: true) { openDestination(.downloadTasks) }
+    }
+
+    private func shuffleButton(tracks: [Track]) -> some View {
+        Button {
+            if !player.shuffleEnabled { player.toggleShuffle() }
+            player.play(tracks: tracks.shuffled(), source: .none)
+        } label: {
+            Label("随机播放", systemImage: "shuffle")
+                .font(Theme.Typography.body.weight(.semibold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(.white)
+                .padding(.horizontal, Theme.Spacing.component)
+                .padding(.vertical, Theme.Spacing.small)
+                .background(Theme.accentGradient, in: Capsule())
+        }
+        .buttonStyle(.pressable)
+        .disabled(tracks.isEmpty)
     }
 
     private func playAllButton(tracks: [Track]) -> some View {

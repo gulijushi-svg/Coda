@@ -73,7 +73,15 @@ struct LikedSongsView: View {
                                        filter: $filter, sort: $sort,
                                        historySource: $selection, historyProviders: lists.map(\.provider),
                                        historyAll: (String(localized: "全部平台"), "heart.fill",
-                                                    String(localized: "红心来源"), "likedSourceMenu")) {
+                                                    String(localized: "红心来源"), "likedSourceMenu"), shuffle: {
+                        if !player.shuffleEnabled { player.toggleShuffle() }
+                        if let single {
+                            player.play(tracks: queue.shuffled(), source: .playlist(single.summary.id),
+                                        context: .playlist(id: single.summary.id, name: single.summary.name))
+                        } else {
+                            player.play(tracks: queue.shuffled(), source: .none)
+                        }
+                    }) {
                         if let single {
                             player.play(tracks: queue, source: .playlist(single.summary.id),
                                         context: .playlist(id: single.summary.id, name: single.summary.name))

@@ -80,7 +80,10 @@ struct DailySongsView: View {
         MusicLibraryHeader(title: pageTitle, icon: "calendar",
                            tracks: tracks,
                            subtitle: account.provider == .netease ? String(localized: "根据你的音乐口味 · 每天 6:00 更新") : account.provider.name,
-                           filter: $filter, sort: $sort) {
+                           filter: $filter, sort: $sort, shuffle: {
+            if !player.shuffleEnabled { player.toggleShuffle() }
+            player.play(tracks: displayed.shuffled(), source: .daily, context: .daily)
+        }) {
             player.play(tracks: displayed, source: .daily, context: .daily)
         }
     }
