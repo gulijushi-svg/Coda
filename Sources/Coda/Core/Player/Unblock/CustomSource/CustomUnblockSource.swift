@@ -36,7 +36,7 @@ struct CustomUnblockSource: UnblockSource {
     /// How long an earlier script in the list may keep a later script's
     /// ready stream waiting. Shorter than the resolver's own window, so a
     /// script that answers still beats the built-in platforms.
-    static let preferenceWindow: TimeInterval = 8
+    static let preferenceWindow: TimeInterval = 4
 
     private enum Outcome: Sendable {
         case found(UnblockStream)
