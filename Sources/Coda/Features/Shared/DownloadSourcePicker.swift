@@ -21,32 +21,33 @@ struct DownloadSourcePicker: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
+            ScrollView {
+                VStack(spacing: 16) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(track.name).font(.headline).lineLimit(2)
                         Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                     }
-                    .padding(.vertical, 2)
-                }
-                Section {
-                    Button { download(quality: settings.preferredDownloadQuality) } label: {
-                        LabeledContent("自动选择音源", value: settings.preferredDownloadQuality.displayName)
-                            .contentShape(Rectangle())
+                    .sourceGlassCard()
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("自动").font(Theme.Typography.cardTitle)
+                        Button { download(quality: settings.preferredDownloadQuality) } label: {
+                            LabeledContent("自动选择音源", value: settings.preferredDownloadQuality.displayName)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        DownloadQualityMenu(title: "按指定音质自动选择", showsIcon: false) { download(quality: $0) }
+                        Text("按音源列表顺序查找，与直接下载相同。")
+                            .font(Theme.Typography.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.plain)
-                    DownloadQualityMenu(title: "按指定音质自动选择", showsIcon: false) { download(quality: $0) }
-                } header: {
-                    Text("自动")
-                } footer: {
-                    Text("按音源列表顺序查找，与直接下载相同。")
+                    .sourceGlassCard()
+                    CustomSourceSections(search: search, bestPin: search.isSearching ? nil : search.bestPin) { pin, found in
+                        download(pin: pin, quality: found.quality)
+                    }
                 }
-                CustomSourceSections(search: search, bestPin: search.isSearching ? nil : search.bestPin) { pin, found in
-                    download(pin: pin, quality: found.quality)
-                }
+                .padding(16)
             }
-            .pageFormRows()
-            .pageFormStyle()
+            .sourcePageBackground()
             .navigationTitle("选择下载音源")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -82,7 +83,7 @@ struct DownloadSourcePicker: View {
     }
 }
 
-/// One section per enabled custom source, one row per platform and tier.
+/// One glass card per enabled custom source, one row per platform and tier.
 struct CustomSourceSections: View {
     @ObservedObject var search: DownloadSourceSearch
     var bestPin: CustomSourcePin?
@@ -91,7 +92,11 @@ struct CustomSourceSections: View {
 
     var body: some View {
         ForEach(search.sources) { source in
-            Section {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Text(source.name).font(Theme.Typography.cardTitle)
+                    if source.isLoading, source.failure == nil { ProgressView().controlSize(.mini) }
+                }
                 if let failure = source.failure {
                     Text(failure).font(.callout).foregroundStyle(.secondary)
                 } else if source.platforms.isEmpty {
@@ -103,14 +108,11 @@ struct CustomSourceSections: View {
                 ForEach(source.platforms) { platform in
                     ForEach(platform.rows) { row in
                         candidateRow(row, platform: platform)
+                            .padding(.vertical, 6)
                     }
                 }
-            } header: {
-                HStack(spacing: 6) {
-                    Text(source.name)
-                    if source.isLoading, source.failure == nil { ProgressView().controlSize(.mini) }
-                }
             }
+            .sourceGlassCard()
         }
     }
 
