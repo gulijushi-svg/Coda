@@ -39,6 +39,7 @@ private struct QishuiSceneShelf: View {
     let modeIcons: [String: CGImage]
     #endif
     @State private var playback = Playback()
+    @State private var coverURL: URL?
     @ScaledMetric(relativeTo: .subheadline) private var scale: CGFloat = 1
     private let player = PlayerService.shared
 
@@ -59,11 +60,34 @@ private struct QishuiSceneShelf: View {
             // cards were kept in the places of columns that had arrived.
             if isLoading { loadingShelf } else { shelf }
         }
+        .padding(.vertical, 14)
+        .background { shelfBackground }
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .padding(.horizontal, 12)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("qishuiListeningModes")
+        .onReceive(player.$currentTrack.map { $0?.album.picUrl?.resizedImageURL(512) }.removeDuplicates()) { coverURL = $0 }
         .onReceive(player.$pendingQishuiScene.combineLatest(player.$source, player.$isPlaying)
             .map { pending, source, isPlaying in Self.playback(pending: pending, source: source, isPlaying: isPlaying) }
             .removeDuplicates()) { playback = $0 }
+    }
+
+    /// Like Qishui's own mode page: the panel takes its color from the
+    /// playing song's cover, blurred and darkened behind white cards.
+    private var shelfBackground: some View {
+        ZStack {
+            Color(red: 0.13, green: 0.14, blue: 0.18)
+            if let coverURL {
+                AsyncImage(url: coverURL) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Color.clear
+                }
+                .blur(radius: 45)
+                .overlay(Color.black.opacity(0.42))
+            }
+        }
+        .animation(.easeInOut(duration: 0.6), value: coverURL)
     }
 
     private var shelf: some View {
