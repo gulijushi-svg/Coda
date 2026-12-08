@@ -3,6 +3,10 @@
 每个版本必须在此记录变更；发布流程会提取对应版本的段落，作为 GitHub Release
 正文并渲染进 Sparkle appcast 的更新说明。段落格式：`## <版本号> - <日期>`，条目必须写成单行。
 
+## 0.1.18 - 2026-12-08
+
+- Qishui listening modes take their background color from the playing song cover, like the official app.
+
 ## 0.1.17 - 2026-12-08
 
 - Playback uses imported custom sources only; official sources are no longer requested.
