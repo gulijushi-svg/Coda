@@ -384,7 +384,7 @@ struct SongURLData: Decodable, Hashable {
 
     var qishuiQualityOption: AudioQualityOption? {
         guard let quality = resolvedAudioQuality else { return nil }
-        return .qishui(quality: quality, bitrate: br, byteCount: size, durationMS: time)
+        return .qishui(quality: quality, bitrate: br, byteCount: size, durationMS: time, format: type)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -685,19 +685,28 @@ extension AlbumSummary {
 struct AudioQualityOption: Identifiable, Equatable {
     let quality: AudioQuality
     let title: String
+    /// Measured/reported stream bitrate and container, when known
+    /// (the Qishui gear sheet spells rows "324k AAC").
+    var bitrateKbps: Int? = nil
+    var format: String? = nil
     var id: String { quality.rawValue }
 
     static func qishuiLocal(url: URL, level: String?, duration: TimeInterval) -> Self? {
         guard let level, let quality = AudioQuality(rawValue: level),
               let measured = localBitrate(url: url, duration: duration) else { return nil }
-        return .init(quality: quality, title: titled(quality.displayName, bitrate: measured.value, estimated: measured.estimated))
+        return .init(quality: quality, title: titled(quality.displayName, bitrate: measured.value, estimated: measured.estimated),
+                     bitrateKbps: Int((measured.value / 1000).rounded()),
+                     format: url.pathExtension.isEmpty ? nil : url.pathExtension.uppercased())
     }
 
-    static func qishui(quality: AudioQuality, bitrate: Int?, byteCount: Int, durationMS: Int) -> Self {
+    static func qishui(quality: AudioQuality, bitrate: Int?, byteCount: Int, durationMS: Int,
+                       format: String? = nil) -> Self {
         let measured = Self.bitrate(reported: bitrate.map(Double.init), byteCount: Double(byteCount),
                                     durationSeconds: Double(durationMS) / 1000)
         return .init(quality: quality, title: titled(quality.displayName, bitrate: measured?.value,
-                                                     estimated: measured?.estimated ?? false))
+                                                     estimated: measured?.estimated ?? false),
+                     bitrateKbps: measured.map { Int(($0.value / 1000).rounded()) },
+                     format: format.flatMap { $0.isEmpty ? nil : $0.uppercased() })
     }
 
     /// A downloaded or cached file: the container's bitrate, else size ÷ duration.
