@@ -35,7 +35,16 @@ extension QishuiMusicAPI {
             if AudioQualityCheck.isLossless(format) {
                 return AudioQualityCheck.losslessTier(sampleRate: sampleRate, bitDepth: bitDepth)
             }
-            let name = quality.lowercased()
+            // Qishui gear names (YinDuo's gear table): spatial 全景声,
+            // jymaster 超清母带, hi_res 录音室, jyeffect 高清臻音,
+            // lossless 无损. Without these, premium gears ranked only by
+            // bitrate and could lose to a plain 320k stream.
+            let name = quality.lowercased().replacingOccurrences(of: "_", with: "")
+            if name.contains("spatial") { return .sky }
+            if name.contains("jymaster") { return .jymaster }
+            if name.contains("hires") { return .hires }
+            if name.contains("jyeffect") { return .jyeffect }
+            if name.contains("lossless") { return .lossless }
             if name.contains("highest") { return .exhigh }
             if name.contains("higher") { return .higher }
             if let bitrate, bitrate >= 256_000 { return .exhigh }
@@ -48,10 +57,9 @@ extension QishuiMusicAPI {
         var potentialRank: Int {
             // A level read from the file itself is not a guess any more.
             if verifiedLevel != nil { return rank }
-            let name = quality.lowercased().replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "-", with: "")
-            guard !AudioQualityCheck.isLossy(format) else { return rank }
-            if name.contains("hires") { return AudioQuality.allCases.firstIndex(of: .hires) ?? rank }
-            if name.contains("lossless") { return max(rank, AudioQuality.allCases.firstIndex(of: .lossless) ?? rank) }
+            // Gear name is the ceiling even for lossy containers
+            // (spatial ships as AAC); header verification still
+            // decides the served tier for premium candidates.
             return rank
         }
     }
@@ -487,7 +495,7 @@ extension QishuiMusicAPI {
     private func prepare(_ stream: PlaybackResource, trackID: String) async throws -> PlaybackResource {
         guard !stream.playAuth.isEmpty else {
             var checked = stream
-            if stream.potentialRank > stream.rank || [.lossless, .hires].contains(stream.level) {
+            if [.lossless, .hires, .jyeffect, .sky, .jymaster].contains(stream.level) {
                 checked.verifiedLevel = await AudioQualityCheck.remoteTier(url: stream.url, session: session, bitrate: stream.bitrate.map(Double.init))
             }
             return checked
@@ -531,7 +539,7 @@ extension QishuiMusicAPI {
                                            agent: String) async -> [PlaybackResource] {
         await withTaskGroup(of: (Int, AudioQuality?).self) { group in
             for (index, stream) in streams.enumerated()
-            where !stream.playAuth.isEmpty && stream.verifiedLevel == nil && stream.potentialRank > stream.rank {
+            where !stream.playAuth.isEmpty && stream.verifiedLevel == nil && stream.rank >= (AudioQuality.allCases.firstIndex(of: .lossless) ?? 0) {
                 guard let url = mediaURL(stream.url) else { continue }
                 group.addTask {
                     guard let header = await fetchHeader(url, session: session, agent: agent) else { return (index, nil) }
