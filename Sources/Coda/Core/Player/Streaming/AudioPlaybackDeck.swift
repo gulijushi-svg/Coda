@@ -5,8 +5,21 @@
 
 enum AudioPlaybackState: Equatable { case idle, loading, paused, playing }
 
+/// AVPlayer-backed deck (0.1.22 lag fix).
+///
+/// The previous implementation decoded through the custom AudioPlayer
+/// (AudioFileStream + AVAudioEngine render chain), which stuttered on
+/// track switches and mid-song even for downloaded local files, while
+/// AVPlayer-based players on the same device/network were smooth.
+/// This deck keeps the exact interface PlayerServiceIOS used, but lets
+/// the system player do buffering/decoding/rendering.
+///
+/// Trade-offs vs the custom engine: no spectrum tap (`sampleSink` is
+/// accepted and ignored — it was already disabled), and no HTTP byte
+/// tap (`httpDataSink` ignored, so streaming cache fill from playback
+/// no longer happens; explicit downloads are unaffected).
 @MainActor
-final class AudioPlaybackDeck: NSObject, @preconcurrency AudioPlayerDelegate {
+final class AudioPlaybackDeck: NSObject {
     var onStateChanged: (() -> Void)?
     var onSeekCompleted: (() -> Void)?
     var onEnded: (() -> Void)?
@@ -17,16 +30,20 @@ final class AudioPlaybackDeck: NSObject, @preconcurrency AudioPlayerDelegate {
     private(set) var itemID: UUID?
     private(set) var error: Error?
     private(set) var channelCount: AVAudioChannelCount = 2
-    private var player: AudioPlayer?
+    private var player: AVPlayer?
+    private var playerItem: AVPlayerItem?
     private var loadContinuation: CheckedContinuation<Bool, Never>?
     private var source: URL?
     private var finishedPosition: TimeInterval?
-    private var currentEntryID: AudioEntryId?
     private var initialSeek: TimeInterval?
     private var isSeeking = false
     private var wantsPlayback = false
     private var playbackRate: Float = 1
     private var outputVolume: Float = 1
+    private var observers: [NSKeyValueObservation] = []
+    private var endObserver: NSObjectProtocol?
+    private var failObserver: NSObjectProtocol?
+    /// Accepted for interface compatibility; AVPlayer exposes neither tap.
     var httpDataSink: ((HTTPAudioDataChunk) -> Void)?
     var sampleSink: ((AVAudioPCMBuffer) -> Void)?
 
@@ -35,10 +52,14 @@ final class AudioPlaybackDeck: NSObject, @preconcurrency AudioPlayerDelegate {
     var isReady: Bool { state == .playing || state == .paused }
     var currentPlaybackTime: TimeInterval? {
         guard let player, !isSeeking, initialSeek == nil else { return nil }
-        return finishedPosition ?? max(player.progress, 0)
+        if let finishedPosition { return finishedPosition }
+        let seconds = player.currentTime().seconds
+        return seconds.isFinite ? max(seconds, 0) : nil
     }
     func playbackDuration(referenceDuration: TimeInterval) -> TimeInterval? {
-        Self.validatedDuration(player?.exactDuration, referenceDuration: referenceDuration)
+        let seconds = playerItem?.duration.seconds
+        return Self.validatedDuration(seconds?.isFinite == true ? seconds : nil,
+                                      referenceDuration: referenceDuration)
     }
 
     /// Some external streams contain bogus packet/frame counts. Even a parser's
@@ -58,7 +79,6 @@ final class AudioPlaybackDeck: NSObject, @preconcurrency AudioPlayerDelegate {
             if newValue == 0 { pause() }
             else {
                 playbackRate = newValue
-                player?.rate = newValue
                 play()
             }
         }
@@ -67,7 +87,7 @@ final class AudioPlaybackDeck: NSObject, @preconcurrency AudioPlayerDelegate {
         get { outputVolume }
         set {
             outputVolume = newValue
-            if isReady { player?.volume = newValue }
+            player?.volume = newValue
         }
     }
 
@@ -82,63 +102,62 @@ final class AudioPlaybackDeck: NSObject, @preconcurrency AudioPlayerDelegate {
         initialSeek = max(startAt, 0)
         isSeeking = true
         transition(to: .loading)
-        let format = await AudioPlaybackFormat.load(from: source)
-        guard itemID == id, !Task.isCancelled else { return false }
-        let player = AudioPlayer(
-            configuration: AudioPlayerConfiguration(
-                bufferSizeInSeconds: max(bufferDuration, 8),
-                secondsRequiredToStartPlaying: 0.3, gracePeriodAfterSeekInSeconds: 0.1),
-            outputFormat: format, httpDataSink: httpDataSink)
+
+        let item = AVPlayerItem(url: source)
+        // Prefer starting quickly; AVPlayer manages its own buffer from here.
+        item.preferredForwardBufferDuration = max(bufferDuration, 8)
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+        let player = AVPlayer(playerItem: item)
+        player.automaticallyWaitsToMinimizeStalling = true
+        player.volume = outputVolume
         self.player = player
-        channelCount = format?.channelCount ?? 2
-        player.volume = 0
-        player.delegate = self
-        if let sampleSink {
-            player.frameFiltering.add(entry: "coda.spectrum") { buffer, _ in sampleSink(buffer) }
-        }
+        self.playerItem = item
+        observe(item: item, player: player, id: id)
+
         return await withCheckedContinuation { continuation in
             loadContinuation = continuation
-            player.play(url: source)
+            if wantsPlayback { player.playImmediately(atRate: playbackRate) }
         }
     }
 
     func play() {
         wantsPlayback = true
-        #if os(iOS)
-        zzTrace("deck.play playerState=\(String(describing: player?.state)) progress=\(String(describing: player?.progress))")
-        #endif
-        if player?.state == .stopped { seek(to: 0) }
-        player?.resume()
-        // resume() can fail while the system audio session is unavailable.
-        // Only report playing once the underlying player accepted the resume.
-        if isReady, let player, player.state != .paused { transition(to: .playing) }
+        guard let player else { return }
+        if finishedPosition != nil {
+            seek(to: 0)
+            return
+        }
+        player.playImmediately(atRate: playbackRate)
+        if isReady { transition(to: .playing) }
     }
 
     func play(atRate rate: Float) { self.rate = rate }
 
     func pause() {
         wantsPlayback = false
-        // A muted seek keeps decoding until it can settle at the requested sample.
-        if !isSeeking {
-            player?.pause()
-            if hasCurrentItem { transition(to: .paused) }
-        }
+        player?.pause()
+        if hasCurrentItem, !isSeeking { transition(to: .paused) }
     }
 
     func seek(to seconds: TimeInterval) {
-        guard let player else { initialSeek = max(seconds, 0); return }
+        guard let player, playerItem != nil else { initialSeek = max(seconds, 0); return }
         isSeeking = true
         finishedPosition = nil
-        player.volume = 0
         transition(to: .loading)
-        if player.state == .stopped, let source {
-            initialSeek = max(seconds, 0)
-            currentEntryID = nil
-            player.play(url: source)
-            return
+        let target = CMTime(seconds: max(seconds, 0), preferredTimescale: 600)
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            Task { @MainActor in
+                guard let self, finished else { return }
+                self.isSeeking = false
+                if self.wantsPlayback {
+                    self.player?.playImmediately(atRate: self.playbackRate)
+                    self.transition(to: .playing)
+                } else {
+                    self.transition(to: .paused)
+                }
+                self.onSeekCompleted?()
+            }
         }
-        player.seek(to: max(seconds, 0))
-        player.resume()
     }
 
     func clear() {
@@ -146,10 +165,16 @@ final class AudioPlaybackDeck: NSObject, @preconcurrency AudioPlayerDelegate {
         itemIdentifier = nil
         source = nil
         finishedPosition = nil
-        currentEntryID = nil
-        player?.delegate = nil
-        player?.stop()
+        observers.forEach { $0.invalidate() }
+        observers = []
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        if let failObserver { NotificationCenter.default.removeObserver(failObserver) }
+        endObserver = nil
+        failObserver = nil
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
         player = nil
+        playerItem = nil
         initialSeek = nil
         isSeeking = false
         wantsPlayback = false
@@ -166,53 +191,87 @@ final class AudioPlaybackDeck: NSObject, @preconcurrency AudioPlayerDelegate {
         onStateChanged?()
     }
 
-    func audioPlayerDidStartPlaying(player: AudioPlayer, with entryId: AudioEntryId) {
-        guard player === self.player else { return }
-        currentEntryID = entryId
-        guard let target = initialSeek else { return }
-        initialSeek = nil
-        player.seek(to: target)
-    }
-
-    func audioPlayerStateChanged(player: AudioPlayer,
-                                 with newState: AudioPlayerState, previous: AudioPlayerState) {
-        guard player === self.player else { return }
-        switch newState {
-        case .playing:
-            guard initialSeek == nil, !player.isSeeking, player.state == .playing else { return }
-            let completedSeek = isSeeking
-            isSeeking = false
-            if !wantsPlayback { player.pause() }
-            player.volume = outputVolume
-            transition(to: wantsPlayback ? .playing : .paused)
-            loadContinuation?.resume(returning: true)
-            loadContinuation = nil
-            if completedSeek { onSeekCompleted?() }
-        case .bufferring, .running:
-            transition(to: .loading)
-        case .paused:
-            if !isSeeking { transition(to: .paused) }
-        case .ready, .stopped, .error, .disposed:
-            break
+    private func observe(item: AVPlayerItem, player: AVPlayer, id: UUID) {
+        observers.append(item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            Task { @MainActor in
+                guard let self, self.itemID == id else { return }
+                switch item.status {
+                case .readyToPlay:
+                    self.finishInitialSeek(id: id)
+                case .failed:
+                    self.fail(item.error ?? NSError(domain: "Coda.AVPlayerDeck", code: -1), id: id)
+                default:
+                    break
+                }
+            }
+        })
+        observers.append(player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+            Task { @MainActor in
+                guard let self, self.itemID == id, self.initialSeek == nil, !self.isSeeking else { return }
+                switch player.timeControlStatus {
+                case .playing:
+                    self.transition(to: .playing)
+                case .waitingToPlayAtSpecifiedRate:
+                    if self.wantsPlayback { self.transition(to: .loading) }
+                case .paused:
+                    if !self.wantsPlayback { self.transition(to: .paused) }
+                @unknown default:
+                    break
+                }
+            }
+        })
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.itemID == id else { return }
+                self.finishedPosition = self.playerItem?.duration.seconds.isFinite == true
+                    ? self.playerItem?.duration.seconds : self.currentPlaybackTime
+                self.isSeeking = false
+                self.wantsPlayback = false
+                self.loadContinuation?.resume(returning: false)
+                self.loadContinuation = nil
+                self.transition(to: .paused)
+                self.onEnded?()
+            }
+        }
+        failObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] note in
+            let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            Task { @MainActor in
+                guard let self, self.itemID == id else { return }
+                self.fail(error ?? NSError(domain: "Coda.AVPlayerDeck", code: -2), id: id)
+            }
         }
     }
 
-    func audioPlayerDidFinishPlaying(player: AudioPlayer, entryId: AudioEntryId,
-                                     stopReason: AudioPlayerStopReason, progress: Double, duration: Double) {
-        #if os(iOS)
-        zzTrace("deck.didFinish reason=\(stopReason) progress=\(progress) duration=\(duration) same=\(player === self.player) entryMatch=\(currentEntryID == entryId)")
-        #endif
-        guard player === self.player, currentEntryID == entryId, stopReason == .eof else { return }
-        finishedPosition = progress
-        isSeeking = false
-        wantsPlayback = false
-        loadContinuation?.resume(returning: false)
-        loadContinuation = nil
-        transition(to: .paused)
-        onEnded?()
+    private func finishInitialSeek(id: UUID) {
+        guard itemID == id else { return }
+        let target = initialSeek ?? 0
+        initialSeek = nil
+        let complete: @MainActor () -> Void = { [weak self] in
+            guard let self, self.itemID == id else { return }
+            self.isSeeking = false
+            if self.wantsPlayback {
+                self.player?.playImmediately(atRate: self.playbackRate)
+                self.transition(to: .playing)
+            } else {
+                self.transition(to: .paused)
+            }
+            self.loadContinuation?.resume(returning: true)
+            self.loadContinuation = nil
+        }
+        if target > 0 {
+            player?.seek(to: CMTime(seconds: target, preferredTimescale: 600),
+                         toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+                Task { @MainActor in complete() }
+            }
+        } else {
+            complete()
+        }
     }
-    func audioPlayerUnexpectedError(player: AudioPlayer, error: AudioPlayerError) {
-        guard player === self.player else { return }
+
+    private func fail(_ error: Error, id: UUID) {
+        guard itemID == id else { return }
         self.error = error
         isSeeking = false
         wantsPlayback = false
@@ -221,9 +280,6 @@ final class AudioPlaybackDeck: NSObject, @preconcurrency AudioPlayerDelegate {
         loadContinuation = nil
         onFailure?(error)
     }
-    func audioPlayerDidFinishBuffering(player: AudioPlayer, with entryId: AudioEntryId) {}
-    func audioPlayerDidCancel(player: AudioPlayer, queuedItems: [AudioEntryId]) {}
-    func audioPlayerDidReadMetadata(player: AudioPlayer, metadata: [String: String]) {}
 }
 
 #endif
