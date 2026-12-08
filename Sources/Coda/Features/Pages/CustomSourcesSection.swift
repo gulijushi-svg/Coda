@@ -105,6 +105,26 @@ final class CustomSourcesPresentation: ObservableObject {
         }
     }
 
+    /// Paste-import from the manager page's text field (same path as clipboard).
+    func importText(_ text: String) {
+        guard !isImporting else {
+            ToastCenter.shared.show(String(localized: "正在导入音源，请稍候"))
+            return
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        isImporting = true
+        Task { @MainActor in
+            defer { isImporting = false }
+            do {
+                let count = try await CustomSourceStore.shared.importData(trimmed)
+                ToastCenter.shared.show(String(localized: "已导入 \(count) 个音源"))
+            } catch {
+                importError = error.localizedDescription
+            }
+        }
+    }
+
     private func run(_ operation: @escaping @MainActor () async throws -> CustomSource) {
         guard !isImporting else {
             ToastCenter.shared.show(String(localized: "正在导入音源，请稍候"))
@@ -128,246 +148,349 @@ final class CustomSourcesPresentation: ObservableObject {
 }
 
 /// Settings → 自定义音源: scripts the user imports in the LX Music custom-source
-/// format. Coda ships none; enabled scripts are tried, top to bottom, before
-/// the platform accounts when a track cannot play on its own platform.
+
+/// Beans-style glass card (rounded 22) shared by the source-settings pages.
+struct SourceGlassCard: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .compatGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+}
+
+extension View {
+    func sourceGlassCard() -> some View { modifier(SourceGlassCard()) }
+
+    /// Grouped backdrop behind the source cards.
+    func sourcePageBackground() -> some View {
+        modifier(SourcePageBackground())
+    }
+}
+
+private struct SourcePageBackground: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    func body(content: Content) -> some View {
+        content.background {
+            Theme.LikedMusic.groupedBackground(colorScheme).ignoresSafeArea()
+        }
+    }
+}
+
+/// Settings → 自定义音源 entry row; management lives on its own card page.
 struct CustomSourcesSection: View {
     @ObservedObject private var store = CustomSourceStore.shared
     @ObservedObject var presentation: CustomSourcesPresentation
-    @EnvironmentObject private var fileImporter: FilePicker
-    @Environment(\.openURL) private var openURL
-    #if os(iOS)
-    /// The settings Form's edit mode (a @State binding in SettingsView): while
-    /// active, List shows its native reorder grips, as in the play queue.
-    @Environment(\.editMode) private var editMode
-    @ObservedObject private var reordering = SettingsReordering.shared
-    private var isEditing: Bool { editMode?.wrappedValue.isEditing == true }
-    /// Account management shares the Form's edit mode; its grips are not ours.
-    private var isReordering: Bool { isEditing && reordering.target == .customSources }
-    private func setReordering(_ on: Bool) {
-        withAnimation {
-            reordering.target = on ? .customSources : nil
-            editMode?.wrappedValue = on ? .active : .inactive
-        }
-    }
-    #else
-    private let isReordering = false
-    #endif
-    @State private var dragging: String?
-    /// Where the current drag began: the row's index and height.
-    @State private var dragStart: (index: Int, height: CGFloat)?
-    @State private var rowFrames: [String: CGRect] = [:]
 
     var body: some View {
         Section {
-            ForEach(store.sources) { source in
-                row(source)
-                    #if os(iOS)
-                    .moveDisabled(isEditing && !isReordering)
-                    .deleteDisabled(isEditing && !isReordering)
-                    #endif
-                    .background {
-                        GeometryReader { proxy in
-                            Color.clear.preference(key: SourceRowFrames.self,
-                                                   value: [source.id: proxy.frame(in: .global)])
-                        }
-                    }
-            }
-            #if os(iOS)
-            .onMove { store.move(fromOffsets: $0, toOffset: $1) }
-            #endif
-            .onDelete { offsets in
-                offsets.map { store.sources[$0] }.forEach { store.remove($0.id) }
-            }
-
-            if store.hasEnabledSources {
-                Button { store.measureLatencies() } label: {
-                    actionLabel(store.isMeasuringLatency ? "正在检测延迟…" : "检测延迟", systemImage: "speedometer")
-                }
-                .modifier(AccountActionStyle())
-                .disabled(store.isMeasuringLatency)
-            }
-            Button {
-                fileImporter.present(CustomSourcesPresentation.scriptContentTypes, asCopy: true,
-                                     allowsMultipleSelection: true) { [presentation] in
-                    presentation.importFiles($0)
-                }
+            NavigationLink {
+                CustomSourcesPage(presentation: presentation)
             } label: {
-                actionLabel("从文件导入", systemImage: "doc.badge.plus")
+                LabeledContent {
+                    Text("\(store.sources.filter(\.isEnabled).count)/\(store.sources.count) 已启用")
+                        .foregroundStyle(.secondary)
+                } label: {
+                    Label("自定义音源", systemImage: "waveform.badge.plus")
+                }
             }
-            .modifier(AccountActionStyle())
-            Button {
-                presentation.link = ""
-                presentation.showsLinkPrompt = true
-            } label: {
-                actionLabel("从链接导入", systemImage: "link.badge.plus")
-            }
-            .modifier(AccountActionStyle())
-            Button { presentation.exportToClipboard() } label: {
-                actionLabel("导出音源到剪贴板", systemImage: "square.and.arrow.up")
-            }
-            .modifier(AccountActionStyle())
-            .disabled(store.sources.isEmpty)
-            Button { presentation.importFromClipboard() } label: {
-                actionLabel("从剪贴板导入音源", systemImage: "square.and.arrow.down")
-            }
-            .modifier(AccountActionStyle())
             if presentation.isImporting { ProgressView("正在导入音源…") }
         } header: {
-            HStack {
-                Text("自定义音源")
-                #if os(iOS)
-                Spacer()
-                if store.sources.count > 1 || isReordering {
-                    Button(isReordering ? "完成" : "排序") { setReordering(!isReordering) }
-                    .font(Theme.Typography.caption.weight(.semibold))
-                    .textCase(nil)
-                }
-                #endif
-            }
+            Text("自定义音源")
         } footer: {
             Text("Coda 不提供、也不推荐任何音源，导入的脚本及其访问的服务由你自行选择并承担责任，请遵守所在地法律法规。下载功能只使用这里启用的音源，下载内容仅供个人学习和欣赏，请勿传播。")
         }
-        .disabled(presentation.isImporting)
-        .onPreferenceChange(SourceRowFrames.self) { rowFrames = $0 }
         .task { await store.loadEnabled() }
+    }
+}
+
+/// Beans-style standalone source manager: header card, import card
+/// （文本/链接/文件）, and one inner card per source with inline actions.
+/// All store logic is unchanged; only the layout moved out of the Form.
+struct CustomSourcesPage: View {
+    @ObservedObject private var store = CustomSourceStore.shared
+    @ObservedObject var presentation: CustomSourcesPresentation
+    @StateObject private var fileImporter = FilePicker()
+    @Environment(\.openURL) private var openURL
+    @State private var importMode = ImportMode.text
+    @State private var importText = ""
+    @State private var importLink = ""
+
+    private enum ImportMode: String, CaseIterable, Identifiable {
+        case text = "文本", link = "链接", file = "文件"
+        var id: String { rawValue }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                headerCard
+                importCard
+                listCard
+                Text("启用的音源按列表顺序依次尝试；下载功能只使用这里启用的音源。")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 4)
+            }
+            .padding(16)
+        }
+        .sourcePageBackground()
+        .navigationTitle("自定义音源")
         #if os(iOS)
-        .onChange(of: store.sources.count) { count in
-            if count < 2, isReordering { setReordering(false) }
-        }
+        .navigationBarTitleDisplayMode(.inline)
         #endif
+        .filePickerHost(fileImporter)
+        .task { await store.loadEnabled() }
     }
 
-    private func actionLabel(_ title: LocalizedStringKey, systemImage: String) -> some View {
-        Label(title, systemImage: systemImage)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-    }
-
-    @ViewBuilder
-    private func row(_ source: CustomSource) -> some View {
-        HStack(spacing: Theme.Spacing.control) {
+    private var headerCard: some View {
+        HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Toggle(isOn: Binding(get: { source.isEnabled }, set: { store.setEnabled(source.id, $0) })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            availabilityDot(source)
-                            Text(source.name)
-                            latency(source)
-                        }
-                        if let detail = Self.detail(source) {
-                            Text(detail)
-                                .font(Theme.Typography.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        status(source)
+                Text("导入与管理")
+                    .font(Theme.Typography.cardTitle)
+                Text("导入 LX 格式音源脚本，启用后在官方播不了时按顺序尝试。")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+                if store.hasEnabledSources {
+                    Button { store.measureLatencies() } label: {
+                        Label(store.isMeasuringLatency ? "正在检测延迟…" : "检测全部延迟",
+                              systemImage: "speedometer")
+                            .font(Theme.Typography.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.accent)
+                    .disabled(store.isMeasuringLatency)
+                    .padding(.top, 2)
+                }
+            }
+            Spacer(minLength: 8)
+            Text("\(store.sources.count)")
+                .font(.title3.weight(.bold).monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+        .sourceGlassCard()
+    }
+
+    private var importCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("导入音源").font(Theme.Typography.cardTitle)
+                Spacer()
+                Picker("导入方式", selection: $importMode) {
+                    ForEach(ImportMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
                     }
                 }
-                if let notice = store.updateNotices[source.id] {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(notice.log)
+                .pickerStyle(.segmented)
+                .frame(width: 180)
+                .labelsHidden()
+            }
+            switch importMode {
+            case .text:
+                TextEditor(text: $importText)
+                    .font(.footnote.monospaced())
+                    .frame(height: 96)
+                    .padding(8)
+                    .background(Color.primary.opacity(0.05),
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(alignment: .topLeading) {
+                        if importText.isEmpty {
+                            Text("粘贴音源脚本或导出的音源文本")
+                                .font(.footnote)
+                                .foregroundStyle(.tertiary)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 16)
+                                .allowsHitTesting(false)
+                        }
+                    }
+            case .link:
+                TextField("https://", text: $importLink)
+                    #if os(iOS)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    .autocorrectionDisabled()
+                    .padding(12)
+                    .background(Color.primary.opacity(0.05),
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            case .file:
+                Text("从文件选择音源脚本，可多选。")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Button { runImport() } label: {
+                HStack(spacing: 8) {
+                    if presentation.isImporting { ProgressView().controlSize(.small).tint(.white) }
+                    Text(presentation.isImporting ? "正在导入…" : "识别并导入")
+                        .font(.body.weight(.semibold))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .foregroundStyle(.white)
+                .background(Color.primary, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(presentation.isImporting || !canImport)
+            .opacity(canImport ? 1 : 0.45)
+            HStack(spacing: 16) {
+                Button { presentation.importFromClipboard() } label: {
+                    Label("从剪贴板导入", systemImage: "square.and.arrow.down")
+                }
+                Button { presentation.exportToClipboard() } label: {
+                    Label("导出到剪贴板", systemImage: "square.and.arrow.up")
+                }
+                .disabled(store.sources.isEmpty)
+                Spacer()
+            }
+            .font(Theme.Typography.caption.weight(.semibold))
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.accent)
+        }
+        .sourceGlassCard()
+    }
+
+    private var canImport: Bool {
+        switch importMode {
+        case .text: return !importText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .link: return !importLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .file: return true
+        }
+    }
+
+    private func runImport() {
+        switch importMode {
+        case .text:
+            presentation.importText(importText)
+            importText = ""
+        case .link:
+            presentation.importLink(importLink.trimmingCharacters(in: .whitespacesAndNewlines))
+            importLink = ""
+        case .file:
+            fileImporter.present(CustomSourcesPresentation.scriptContentTypes, asCopy: true,
+                                 allowsMultipleSelection: true) { [presentation] in
+                presentation.importFiles($0)
+            }
+        }
+    }
+
+    private var listCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("音源列表").font(Theme.Typography.cardTitle)
+                Spacer()
+                Text("\(store.sources.filter(\.isEnabled).count) 个已启用")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if store.sources.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "waveform.slash")
+                        .font(.title2)
+                        .foregroundStyle(.tertiary)
+                    Text("还没有音源，从上面导入一个吧")
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 20)
+            }
+            ForEach(store.sources) { source in
+                sourceCard(source)
+            }
+        }
+        .sourceGlassCard()
+    }
+
+    private func sourceCard(_ source: CustomSource) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                availabilityDot(source)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(source.name).font(.body.weight(.medium)).lineLimit(1)
+                        latency(source)
+                    }
+                    if let detail = Self.detail(source) {
+                        Text(detail)
                             .font(Theme.Typography.caption)
-                            .foregroundStyle(.orange)
-                            .lineLimit(3)
-                        if let url = notice.url {
-                            Button("查看更新") { openURL(url) }
-                                .font(Theme.Typography.caption)
-                                .buttonStyle(.borderless)
-                        }
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 8)
+                Toggle("", isOn: Binding(get: { source.isEnabled },
+                                          set: { store.setEnabled(source.id, $0) }))
+                    .labelsHidden()
+                    .tint(Theme.accent)
+            }
+            status(source)
+            if let notice = store.updateNotices[source.id] {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(notice.log)
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(.orange)
+                        .lineLimit(3)
+                    if let url = notice.url {
+                        Button("查看更新") { openURL(url) }
+                            .font(Theme.Typography.caption)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Theme.accent)
                     }
                 }
             }
-            #if os(macOS)
-            if store.sources.count > 1 {
-                dragHandle(source)
-            }
-            #endif
+            actionRow(source)
         }
-        .contextMenu(isReordering ? nil : ContextMenu {
-            Button {
-                Task { await store.reload(source.id) }
-            } label: {
-                Label("重新加载", systemImage: "arrow.clockwise")
-            }
-            if source.isEnabled {
-                Button {
-                    store.measureLatency(source.id)
-                } label: {
-                    Label("检测延迟", systemImage: "speedometer")
+        .padding(14)
+        .background(Color.primary.opacity(0.05),
+                    in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+        }
+    }
+
+    private func actionRow(_ source: CustomSource) -> some View {
+        let index = store.sources.firstIndex(of: source)
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                smallButton("重新加载", "arrow.clockwise") {
+                    Task { await store.reload(source.id) }
                 }
-            }
-            if let address = source.sourceURL {
-                Button {
-                    presentation.importLink(address)
-                } label: {
-                    Label("重新下载", systemImage: "arrow.down.circle")
+                if source.isEnabled {
+                    smallButton("检测", "speedometer") { store.measureLatency(source.id) }
                 }
-            }
-            if let index = store.sources.firstIndex(of: source) {
-                if index > 0 {
-                    Button {
+                if let address = source.sourceURL {
+                    smallButton("重新下载", "arrow.down.circle") { presentation.importLink(address) }
+                }
+                if let index, index > 0 {
+                    smallButton("上移", "arrow.up") {
                         store.move(fromOffsets: [index], toOffset: index - 1)
-                    } label: {
-                        Label("上移", systemImage: "arrow.up")
                     }
                 }
-                if index < store.sources.count - 1 {
-                    Button {
+                if let index, index < store.sources.count - 1 {
+                    smallButton("下移", "arrow.down") {
                         store.move(fromOffsets: [index], toOffset: index + 2)
-                    } label: {
-                        Label("下移", systemImage: "arrow.down")
                     }
                 }
+                smallButton("删除", "trash", destructive: true) {
+                    presentation.pendingDeletion = source
+                }
             }
-            Divider()
-            Button(role: .destructive) {
-                presentation.pendingDeletion = source
-            } label: {
-                Label("删除", systemImage: "trash")
-            }
-        })
-    }
-
-    #if os(macOS)
-    /// The ≡ grip, like the play queue's: drag it up or down and the row
-    /// trades places with each row the pointer passes.
-    private func dragHandle(_ source: CustomSource) -> some View {
-        Image(systemName: "line.3.horizontal")
-            .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(dragging == source.id ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.tertiary))
-            .frame(width: 28, height: 36)
-            .contentShape(Rectangle())
-            #if os(macOS)
-            .onHover { inside in
-                if inside { NSCursor.openHand.push() } else { NSCursor.pop() }
-            }
-            #endif
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 2, coordinateSpace: .global)
-                    .onChanged { value in reorder(source.id, by: value.translation.height) }
-                    .onEnded { _ in
-                        dragging = nil
-                        dragStart = nil
-                    }
-            )
-            .accessibilityLabel("拖动以调整「\(source.name)」的顺序")
-    }
-
-    /// Moves the row one place per row height dragged, counted from where
-    /// the drag began, so it does not depend on other rows' frames updating.
-    private func reorder(_ id: String, by translation: CGFloat) {
-        guard let current = store.sources.firstIndex(where: { $0.id == id }) else { return }
-        if dragging != id || dragStart == nil {
-            dragging = id
-            dragStart = (current, max(rowFrames[id]?.height ?? 60, 30))
-        }
-        guard let start = dragStart else { return }
-        let target = min(max(start.index + Int((translation / start.height).rounded()), 0), store.sources.count - 1)
-        guard target != current else { return }
-        withAnimation(.easeInOut(duration: 0.15)) {
-            store.move(fromOffsets: [current], toOffset: target > current ? target + 1 : target)
         }
     }
-    #endif
+
+    private func smallButton(_ title: String, _ systemImage: String, destructive: Bool = false,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .foregroundStyle(destructive ? Color.red : Color.primary)
+                .background(Color.primary.opacity(0.07), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
 
     /// Green when the script loaded and declared platforms, red when it failed,
     /// gray (breathing while loading) when it is off or not loaded yet.
@@ -470,13 +593,6 @@ struct CustomSourcesSection: View {
         let names = order.filter { capabilities[$0] != nil }.compactMap { platformNames[$0] }
         let best = CustomUnblockSource.tokenOrder.last { token in capabilities.values.contains { $0.contains(token) } }
         return names.joined(separator: "、") + (best.map { " · 最高 \($0)" } ?? "")
-    }
-}
-
-private struct SourceRowFrames: PreferenceKey {
-    static let defaultValue: [String: CGRect] = [:]
-    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
-        value.merge(nextValue()) { $1 }
     }
 }
 
