@@ -147,20 +147,57 @@ enum UnblockResolver {
                     return Failure(source: sources[index].id, reason: reason)
                 }
             }
+            // YinDuo-style quality-first within the window we already wait:
+            // a low tier that answers early (a non-member official stream
+            // at standard/higher) must not beat a better tier still in
+            // flight, and among answers already in, the highest tier wins
+            // instead of the first in order. Unknown quality (some custom
+            // scripts) counts as exhigh so it never delays playback.
+            func tier(_ quality: AudioQuality?) -> Int {
+                switch quality {
+                case .standard: 1
+                case .higher: 2
+                case .exhigh, nil: 3
+                case .lossless: 4
+                case .hires: 5
+                case .jyeffect: 6
+                case .sky: 7
+                case .jymaster: 8
+                }
+            }
+            func bestFound() -> (Int, UnblockStream)? {
+                var best: (Int, UnblockStream)?
+                for (index, outcome) in outcomes.enumerated() {
+                    guard case .found(let stream)? = outcome else { continue }
+                    if best == nil || tier(stream.quality) > tier(best!.1.quality) { best = (index, stream) }
+                }
+                return best
+            }
             for await event in group {
                 switch event {
                 case .finished(let index, let outcome): outcomes[index] = outcome
                 case .preferenceWindowEnded: takesAny = true
                 }
                 // The first source in order wins once everything before it
-                // failed, or has had its window.
+                // failed, or has had its window — unless what it offers is
+                // below exhigh while a better answer may still arrive.
+                let pending = outcomes.contains(where: { $0 == nil })
                 for (index, outcome) in outcomes.enumerated() {
                     if case .found(let stream)? = outcome {
-                        return (ResolvedAudioSource(id: sources[index].id, stream: stream), failures())
+                        let wanted = sources[index].id.isImported ? (thirdPartyQuality ?? quality) : quality
+                        if pending, !takesAny, tier(stream.quality) < 3, tier(wanted) >= 3 {
+                            break
+                        }
+                        if let (bestIndex, bestStream) = bestFound() {
+                            return (ResolvedAudioSource(id: sources[bestIndex].id, stream: bestStream), failures())
+                        }
                     }
                     if outcome == nil, !takesAny { break }
                 }
-                if !outcomes.contains(where: { $0 == nil }) { break }
+                if !pending { break }
+            }
+            if let (bestIndex, bestStream) = bestFound() {
+                return (ResolvedAudioSource(id: sources[bestIndex].id, stream: bestStream), failures())
             }
             return (nil, failures())
         }
