@@ -321,7 +321,7 @@ final class AggregateHomeModel: ObservableObject {
             } else if !home.daily.isEmpty {
                 slots.append(.card(.init(
                     id: "daily:\(home.id)", provider: provider,
-                    artwork: .cover(home.daily.first?.album.picUrl),
+                    artwork: .cover(home.daily.first?.album.picUrl.flatMap { URL(string: $0) }),
                     headline: home.dailyTitle,
                     caption: String(localized: "\(home.daily.count) 首 · 每天更新"),
                     detail: Self.artists(in: home.daily),
