@@ -177,30 +177,208 @@ private struct SourcePageBackground: ViewModifier {
     }
 }
 
-/// Settings → 自定义音源 entry row; management lives on its own card page.
-struct CustomSourcesSection: View {
+/// Settings → 音源与音质, laid out like Beans: 播放来源 segmented control,
+/// per-network quality capsules （官方 + 第三方）, cross-platform fallback
+/// toggle, and the 管理 / 导入音源 entry into the source manager page.
+struct SourceQualitySettingsSection: View {
+    @EnvironmentObject private var settings: SettingsManager
     @ObservedObject private var store = CustomSourceStore.shared
+    @ObservedObject private var network = NetworkKindMonitor.shared
     @ObservedObject var presentation: CustomSourcesPresentation
+
+    private enum NetworkBucket { case wifi, cellular }
+
+    private static let officialOptions: [(quality: AudioQuality, title: String)] = [
+        (.standard, "标准"), (.higher, "更高"), (.exhigh, "极高"),
+        (.lossless, "无损"), (.hires, "Hi-Res"), (.jymaster, "Master"),
+    ]
 
     var body: some View {
         Section {
+            sourcePreferenceRow
+            networkQualityToggle
+            if settings.qualityByNetwork {
+                qualityBlock(.wifi)
+                qualityBlock(.cellular)
+            } else {
+                qualityBlock(nil)
+            }
+            crossPlatformToggle
             NavigationLink {
                 CustomSourcesPage(presentation: presentation)
             } label: {
                 LabeledContent {
-                    Text("\(store.sources.filter(\.isEnabled).count)/\(store.sources.count) 已启用")
+                    Text("\(store.sources.count) 个")
                         .foregroundStyle(.secondary)
                 } label: {
-                    Label("自定义音源", systemImage: "waveform.badge.plus")
+                    Label("管理 / 导入音源", systemImage: "shippingbox")
                 }
             }
             if presentation.isImporting { ProgressView("正在导入音源…") }
         } header: {
-            Text("自定义音源")
+            HStack(spacing: 10) {
+                Image(systemName: "waveform")
+                    .foregroundStyle(Theme.accent)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("音源与音质")
+                        .font(Theme.Typography.cardTitle)
+                        .foregroundStyle(.primary)
+                        .textCase(nil)
+                    Text(settings.qualityByNetwork
+                         ? "已按 Wi-Fi / 蜂窝网络分别选择"
+                         : "播放来源与音质偏好")
+                        .font(Theme.Typography.caption)
+                        .foregroundStyle(.secondary)
+                        .textCase(nil)
+                }
+            }
+            .padding(.vertical, 4)
         } footer: {
             Text("Coda 不提供、也不推荐任何音源，导入的脚本及其访问的服务由你自行选择并承担责任，请遵守所在地法律法规。下载功能只使用这里启用的音源，下载内容仅供个人学习和欣赏，请勿传播。")
         }
         .task { await store.loadEnabled() }
+    }
+
+    private var sourcePreferenceRow: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("播放来源").font(.body.weight(.semibold))
+            Picker("播放来源", selection: $settings.sourcePreference) {
+                ForEach(PlaybackSourcePreference.allCases) { preference in
+                    Text(preference.displayName).tag(preference)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            Text(settings.sourcePreference.detail)
+                .font(Theme.Typography.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var networkQualityToggle: some View {
+        Toggle(isOn: $settings.qualityByNetwork) {
+            VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
+                Text("按网络类型选择音质")
+                Text("当前网络：\(network.isCellular ? "蜂窝数据" : "Wi-Fi")")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .tint(Theme.accent)
+    }
+
+    private var crossPlatformToggle: some View {
+        Toggle(isOn: $settings.crossPlatformFallback) {
+            VStack(alignment: .leading, spacing: Theme.Spacing.tight) {
+                Text("播放失败时切换平台").font(.body.weight(.semibold))
+                Text("当前平台及其音源失败后，会匹配其它平台的同一首歌曲并交给已启用音源解析。")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .tint(Theme.accent)
+        .disabled(settings.sourcePreference == .thirdParty)
+    }
+
+    /// One network's （or the single) 官方音质 + 第三方音源 capsule rows.
+    private func qualityBlock(_ bucket: NetworkBucket?) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let bucket {
+                let isCurrent = (bucket == .cellular) == network.isCellular
+                HStack(spacing: 8) {
+                    Image(systemName: bucket == .wifi ? "wifi" : "antenna.radiowaves.left.and.right")
+                    Text(bucket == .wifi ? "Wi-Fi" : "蜂窝数据")
+                        .font(.body.weight(.semibold))
+                    if isCurrent {
+                        Text("当前")
+                            .font(Theme.Typography.badge)
+                            .foregroundStyle(Theme.accent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Theme.accent.opacity(0.12), in: Capsule())
+                    }
+                }
+            }
+            Text("官方音质")
+                .font(Theme.Typography.caption)
+                .foregroundStyle(.secondary)
+            capsuleGrid(Self.officialOptions.map(\.title),
+                        selectedIndex: Self.officialOptions.firstIndex {
+                            $0.quality == officialQuality(bucket)
+                        }) { index in
+                setOfficialQuality(Self.officialOptions[index].quality, bucket: bucket)
+            }
+            Text("第三方音源")
+                .font(Theme.Typography.caption)
+                .foregroundStyle(.secondary)
+            capsuleGrid(ThirdPartyQuality.allCases.map(\.displayName),
+                        selectedIndex: ThirdPartyQuality.allCases.firstIndex(of: thirdPartyQuality(bucket))) { index in
+                setThirdPartyQuality(ThirdPartyQuality.allCases[index], bucket: bucket)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func capsuleGrid(_ titles: [String], selectedIndex: Int?,
+                             select: @escaping (Int) -> Void) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 8, alignment: .leading)],
+                  alignment: .leading, spacing: 8) {
+            ForEach(Array(titles.enumerated()), id: \.offset) { index, title in
+                let selected = index == selectedIndex
+                Button { select(index) } label: {
+                    Text(title)
+                        .font(.subheadline.weight(selected ? .semibold : .regular))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .foregroundStyle(selected ? Theme.accent : Color.primary)
+                        .background(selected ? Theme.accent.opacity(0.12) : Color.clear, in: Capsule())
+                        .overlay {
+                            Capsule().strokeBorder(
+                                selected ? Color.clear : Color.primary.opacity(0.18), lineWidth: 1)
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? [.isSelected] : [])
+            }
+        }
+    }
+
+    private func officialQuality(_ bucket: NetworkBucket?) -> AudioQuality {
+        switch bucket {
+        case .wifi: return settings.wifiOfficialQuality
+        case .cellular: return settings.cellularOfficialQuality
+        case nil: return settings.alwaysHighestAudioQuality ? .jymaster : settings.audioQuality
+        }
+    }
+
+    private func setOfficialQuality(_ quality: AudioQuality, bucket: NetworkBucket?) {
+        switch bucket {
+        case .wifi: settings.wifiOfficialQuality = quality
+        case .cellular: settings.cellularOfficialQuality = quality
+        case nil: break
+        }
+        // Keep the single preference (player page, downloads) in step when
+        // this bucket is the one in use.
+        let inUse = bucket == nil || (bucket == .cellular) == network.isCellular
+        if inUse { settings.applyOfficialQuality(quality, alwaysHighest: false) }
+    }
+
+    private func thirdPartyQuality(_ bucket: NetworkBucket?) -> ThirdPartyQuality {
+        switch bucket {
+        case .cellular: return settings.cellularThirdPartyQuality
+        case .wifi, nil: return settings.wifiThirdPartyQuality
+        }
+    }
+
+    private func setThirdPartyQuality(_ quality: ThirdPartyQuality, bucket: NetworkBucket?) {
+        switch bucket {
+        case .wifi, nil: settings.wifiThirdPartyQuality = quality
+        case .cellular: settings.cellularThirdPartyQuality = quality
+        }
+        if settings.alwaysHighestAudioQuality { settings.alwaysHighestAudioQuality = false }
     }
 }
 

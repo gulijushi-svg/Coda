@@ -51,7 +51,7 @@ struct SettingsView: View {
                 AutoMixSettingsSection()
                 #endif
 
-                CustomSourcesSection(presentation: customSourcesPresentation)
+                SourceQualitySettingsSection(presentation: customSourcesPresentation)
 
                 #if os(iOS)
                 Section("杂项") {
