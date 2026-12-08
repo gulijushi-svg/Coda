@@ -3,6 +3,10 @@
 每个版本必须在此记录变更；发布流程会提取对应版本的段落，作为 GitHub Release
 正文并渲染进 Sparkle appcast 的更新说明。段落格式：`## <版本号> - <日期>`，条目必须写成单行。
 
+## 0.1.21 - 2026-12-08
+
+- No failure notice on any playback path; smaller now-playing artwork for faster covers.
+
 ## 0.1.20 - 2026-12-08
 
 - Songs imported sources cannot serve fall back to other platforms quietly, with no failure notice.
