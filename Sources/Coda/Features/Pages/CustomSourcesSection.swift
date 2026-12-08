@@ -431,14 +431,23 @@ struct CustomSourcesPage: View {
                     .font(Theme.Typography.caption)
                     .foregroundStyle(.secondary)
                 if store.hasEnabledSources {
-                    Button { store.measureLatencies() } label: {
-                        Label(store.isMeasuringLatency ? "正在检测延迟…" : "检测全部延迟",
-                              systemImage: "speedometer")
-                            .font(Theme.Typography.caption.weight(.semibold))
+                    HStack(spacing: 16) {
+                        Button { store.measureLatencies() } label: {
+                            Label(store.isMeasuringLatency ? "正在检测延迟…" : "检测全部延迟",
+                                  systemImage: "speedometer")
+                                .font(Theme.Typography.caption.weight(.semibold))
+                        }
+                        .disabled(store.isMeasuringLatency)
+                        if store.canSortByLatency {
+                            Button { store.sortByLatency() } label: {
+                                Label("按延迟排序", systemImage: "arrow.up.arrow.down")
+                                    .font(Theme.Typography.caption.weight(.semibold))
+                            }
+                            .disabled(store.isMeasuringLatency)
+                        }
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(Theme.accent)
-                    .disabled(store.isMeasuringLatency)
                     .padding(.top, 2)
                 }
             }
