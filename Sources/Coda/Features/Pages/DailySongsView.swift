@@ -99,6 +99,10 @@ struct DailySongsView: View {
                 isSaved: false, canSave: false, canPlay: !displayed.isEmpty,
                 isSaving: false, onToggleSaved: {},
                 onPlayAll: { player.play(tracks: displayed, source: .daily, context: .daily) },
+                onShuffle: {
+                    if !player.shuffleEnabled { player.toggleShuffle() }
+                    player.play(tracks: displayed.shuffled(), source: .daily, context: .daily)
+                },
                 showsSaveButton: false
             ) {
                 Menu {
