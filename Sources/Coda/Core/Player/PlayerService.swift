@@ -1707,9 +1707,7 @@ final class PlayerService: ObservableObject {
             }
             guard generation == resolveGeneration else { return }
             consecutiveFailures += 1
-            let shown = merged(failure) ?? PlaybackFailure(
-                platform: PlaybackSourceResolver.platformName(track), official: String(localized: "没有返回播放地址"))
-            ToastCenter.shared.show(shown.message(for: track))
+            // No failure notice: unplayable songs skip quietly.
             isBuffering = false
             guard isPlaying else { return }
             if consecutiveFailures < 5 {
