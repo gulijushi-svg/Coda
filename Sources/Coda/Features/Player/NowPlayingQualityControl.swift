@@ -9,6 +9,7 @@ struct NowPlayingQualityControl: View {
     @State private var externalQualities: [AudioQualityOption] = []
     @State private var loading = false
     @State private var failed = false
+    @State private var showsQualitySheet = false
 
     private var currentQuality: AudioQuality? {
         player.servedQuality.flatMap(AudioQuality.init(rawValue:))
@@ -91,9 +92,7 @@ struct NowPlayingQualityControl: View {
     }
 
     private var qualityMenu: some View {
-        Menu {
-            qualityOptions
-        } label: {
+        Button { showsQualitySheet = true } label: {
             HStack(spacing: 4) {
                 if player.isSwitchingAudioQuality {
                     ProgressView().controlSize(.mini).tint(.white)
@@ -123,32 +122,74 @@ struct NowPlayingQualityControl: View {
         .accessibilityValue(title)
         .accessibilityHint("选择当前歌曲音质或总是最高")
         .accessibilityIdentifier("nowPlayingAudioQuality")
-        .menuOrder(.fixed)
+        .sheet(isPresented: $showsQualitySheet) { qualitySheet }
     }
 
-    @ViewBuilder
-    private var qualityOptions: some View {
-        ForEach(options) { option in
-            Toggle(option.title, isOn: Binding(
-                get: { !settings.alwaysHighestAudioQuality && settings.audioQuality == option.quality },
-                set: { selected in
-                    guard selected else { return }
-                    Task { await player.switchAudioQuality(to: option.quality, alwaysHighest: false) }
+    /// Beans-style horizontal capsule picker for the quality tiers.
+    private var qualitySheet: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("音质").font(Theme.Typography.cardTitle)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(options) { option in
+                        qualityCapsule(option.title,
+                                       selected: !settings.alwaysHighestAudioQuality
+                                           && settings.audioQuality == option.quality) {
+                            showsQualitySheet = false
+                            Task { await player.switchAudioQuality(to: option.quality, alwaysHighest: false) }
+                        }
+                    }
+                    qualityCapsule(String(localized: "总是最高"), selected: settings.alwaysHighestAudioQuality) {
+                        let target = !settings.alwaysHighestAudioQuality
+                        showsQualitySheet = false
+                        Task { await player.switchAudioQuality(to: target ? nil : settings.audioQuality,
+                                                               alwaysHighest: target) }
+                    }
                 }
-            ))
-        }
-        if loading { Text("正在获取音质…") }
-        if failed && !playsExternalSource {
-            Button("重新获取音质列表") { Task { await loadQualities() } }
-        } else if !loading && options.isEmpty {
-            Text("当前音源暂无可切换音质")
-        }
-        Toggle("总是最高", isOn: Binding(
-            get: { settings.alwaysHighestAudioQuality },
-            set: { selected in
-                Task { await player.switchAudioQuality(to: selected ? nil : settings.audioQuality, alwaysHighest: selected) }
+                .padding(.vertical, 2)
             }
-        ))
+            if loading {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在获取音质…").foregroundStyle(.secondary)
+                }
+                .font(Theme.Typography.caption)
+            } else if failed && !playsExternalSource {
+                Button("重新获取音质列表") { Task { await loadQualities() } }
+                    .font(Theme.Typography.caption.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+            } else if options.isEmpty {
+                Text("当前音源暂无可切换音质")
+                    .font(Theme.Typography.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .sourcePageBackground()
+        #if os(iOS)
+        .presentationDetents([.height(190)])
+        .presentationDragIndicator(.visible)
+        #else
+        .frame(width: 460, height: 190)
+        #endif
+    }
+
+    private func qualityCapsule(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if selected { Image(systemName: "checkmark").font(.caption.weight(.bold)) }
+                Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .foregroundStyle(selected ? Color.white : Color.primary)
+            .background(selected ? AnyShapeStyle(Theme.accentGradient)
+                                 : AnyShapeStyle(Color.primary.opacity(0.07)), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     @MainActor

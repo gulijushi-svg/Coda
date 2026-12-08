@@ -26,34 +26,36 @@ struct PlaybackSourcePicker: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
+            ScrollView {
+                VStack(spacing: 16) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(track.name).font(.headline).lineLimit(2)
                         Text(currentDescription).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                     }
-                    .padding(.vertical, 2)
-                }
-                Section {
-                    Toggle("播放时自动优选", isOn: $settings.autoPreferSource)
-                    Button { if let best { apply(best) } } label: {
-                        SourceOptionLabel(title: String(localized: "切换到最佳音源"), detail: bestDescription,
-                                          isLoading: isComparing, isAvailable: best != nil && !isPlaying(best))
+                    .sourceGlassCard()
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("自动优选").font(Theme.Typography.cardTitle)
+                        Toggle("播放时自动优选", isOn: $settings.autoPreferSource)
+                            .tint(Theme.accent)
+                        Button { if let best { apply(best) } } label: {
+                            SourceOptionLabel(title: String(localized: "切换到最佳音源"), detail: bestDescription,
+                                              isLoading: isComparing, isAvailable: best != nil && !isPlaying(best))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(best == nil || isComparing || isPlaying(best))
+                        Text("开启后，每首歌开始播放时比对官方音源与自定义音源，自定义音源能提供更高音质时自动切换；已下载的歌曲不受影响。")
+                            .font(Theme.Typography.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(best == nil || isComparing || isPlaying(best))
-                } header: {
-                    Text("自动优选")
-                } footer: {
-                    Text("开启后，每首歌开始播放时比对官方音源与自定义音源，自定义音源能提供更高音质时自动切换；已下载的歌曲不受影响。")
+                    .sourceGlassCard()
+                    officialCard
+                    CustomSourceSections(search: search, bestPin: bestPin, currentPin: currentPin) { pin, _ in
+                        choose(.custom(pin))
+                    }
                 }
-                officialSection
-                CustomSourceSections(search: search, bestPin: bestPin, currentPin: currentPin) { pin, _ in
-                    choose(.custom(pin))
-                }
+                .padding(16)
             }
-            .pageFormRows()
-            .pageFormStyle()
+            .sourcePageBackground()
             .navigationTitle("音源优选")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -89,9 +91,9 @@ struct PlaybackSourcePicker: View {
 
     // MARK: - Official
 
-    @ViewBuilder
-    private var officialSection: some View {
-        Section {
+    private var officialCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("官方音源 · \(track.provider.name)").font(Theme.Typography.cardTitle)
             switch officialState {
             case .loading:
                 HStack(spacing: 8) {
@@ -111,11 +113,11 @@ struct PlaybackSourcePicker: View {
                                           isCurrent: isCurrentOfficial(option.quality))
                     }
                     .buttonStyle(.plain)
+                    .padding(.vertical, 6)
                 }
             }
-        } header: {
-            Text("官方音源 · \(track.provider.name)")
         }
+        .sourceGlassCard()
     }
 
     private func loadOfficial() async {
