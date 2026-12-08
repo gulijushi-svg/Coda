@@ -39,6 +39,7 @@ final class AudioPlaybackDeck: NSObject {
     private var isSeeking = false
     private var wantsPlayback = false
     private var playbackRate: Float = 1
+    private var steadyBufferDuration: TimeInterval = 30
     private var outputVolume: Float = 1
     private var observers: [NSKeyValueObservation] = []
     private var endObserver: NSObjectProtocol?
@@ -104,11 +105,14 @@ final class AudioPlaybackDeck: NSObject {
         transition(to: .loading)
 
         let item = AVPlayerItem(url: source)
-        // Prefer starting quickly; AVPlayer manages its own buffer from here.
-        item.preferredForwardBufferDuration = max(bufferDuration, 8)
+        // Start on a small buffer so the first sound comes quickly, then
+        // grow to the full forward buffer once ready (finishInitialSeek).
+        // A 30/45s target up front made AVPlayer wait before starting.
+        steadyBufferDuration = max(bufferDuration, 8)
+        item.preferredForwardBufferDuration = source.isFileURL ? steadyBufferDuration : 5
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
         let player = AVPlayer(playerItem: item)
-        player.automaticallyWaitsToMinimizeStalling = true
+        player.automaticallyWaitsToMinimizeStalling = false
         player.volume = outputVolume
         self.player = player
         self.playerItem = item
@@ -246,6 +250,7 @@ final class AudioPlaybackDeck: NSObject {
 
     private func finishInitialSeek(id: UUID) {
         guard itemID == id else { return }
+        playerItem?.preferredForwardBufferDuration = steadyBufferDuration
         let target = initialSeek ?? 0
         initialSeek = nil
         let complete: @MainActor () -> Void = { [weak self] in
