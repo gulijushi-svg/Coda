@@ -260,6 +260,36 @@ final class CustomSourceStore: ObservableObject {
         for source in enabledSources { measureLatency(source.id) }
     }
 
+    /// True once at least two enabled sources have a measured latency.
+    var canSortByLatency: Bool {
+        enabledSources.filter {
+            if case .measured = latencies[$0.id] { return true }
+            return false
+        }.count >= 2
+    }
+
+    /// One-tap reorder after a latency check (Antunes-style source care,
+    /// without manual up/down taps): fastest measured enabled source first,
+    /// then unmeasured/failed enabled sources in their current order, then
+    /// disabled sources. Stable, so equal latencies keep their order.
+    func sortByLatency() {
+        guard canSortByLatency else { return }
+        func rank(_ source: CustomSource) -> (Int, Int) {
+            guard source.isEnabled else { return (2, 0) }
+            if case .measured(let milliseconds) = latencies[source.id] {
+                return (0, milliseconds)
+            }
+            return (1, 0)
+        }
+        sources = sources.enumerated()
+            .sorted { lhs, rhs in
+                let left = rank(lhs.element), right = rank(rhs.element)
+                return left == right ? lhs.offset < rhs.offset : left < right
+            }
+            .map(\.element)
+        save()
+    }
+
     @discardableResult
     func measureLatency(_ id: String) -> Task<Void, Never>? {
         if let running = measurements[id] { return running }
