@@ -292,25 +292,47 @@ final class AggregateHomeModel: ObservableObject {
     }
 
     private func featureSlots(of home: AggregateProviderHome) -> [AggregateFeatureSlot] {
-        // The featured row carries only each platform's continuous card:
-        // Kugou, Netease and Bodian keep their personal-FM card, QQ keeps
-        // its Guess-You-Like card. No daily cards, radars or playlist
-        // covers, and Qishui has no card here at all.
+        // The featured row carries each platform's continuous card first
+        // (Kugou, Netease and Bodian personal FM, QQ Guess-You-Like), then
+        // a daily-recommendations card for Netease, QQ, Kugou and Qishui.
+        // No radars or playlist covers. Qishui has no daily endpoint, so
+        // its card plays the default recommendation feed instead.
         guard home.isSignedIn else { return [] }
         let provider = home.provider
+        var slots: [AggregateFeatureSlot] = []
         switch provider {
         case .qq:
-            return [.card(.init(id: "fm:\(home.id)", provider: provider, artwork: .mix(variant: 1),
-                                headline: String(localized: "猜你喜欢"), caption: String(localized: "连续推荐"),
-                                detail: String(localized: "根据你的口味，一首接一首"), action: .qqScene))]
+            slots.append(.card(.init(id: "fm:\(home.id)", provider: provider, artwork: .mix(variant: 1),
+                                     headline: String(localized: "猜你喜欢"), caption: String(localized: "连续推荐"),
+                                     detail: String(localized: "根据你的口味，一首接一首"), action: .qqScene)))
         case .qishui:
-            return []
+            break
         default:
-            guard provider.supports(.personalFM) else { return [] }
-            return [.card(.init(id: "fm:\(home.id)", provider: provider, artwork: .mix(variant: 1),
-                                headline: String(localized: "私人漫游"), caption: String(localized: "连续推荐"),
-                                detail: String(localized: "根据你的口味，一首接一首"), action: .fm(provider)))]
+            if provider.supports(.personalFM) {
+                slots.append(.card(.init(id: "fm:\(home.id)", provider: provider, artwork: .mix(variant: 1),
+                                         headline: String(localized: "私人漫游"), caption: String(localized: "连续推荐"),
+                                         detail: String(localized: "根据你的口味，一首接一首"), action: .fm(provider))))
+            }
         }
+        switch provider {
+        case .netease, .qq, .kugou, .bodian:
+            if home.daily.isEmpty, home.awaitsDaily {
+                slots.append(.placeholder(id: "daily:\(home.id)"))
+            } else if !home.daily.isEmpty {
+                slots.append(.card(.init(
+                    id: "daily:\(home.id)", provider: provider,
+                    artwork: .cover(home.daily.first?.album.picUrl),
+                    headline: home.dailyTitle,
+                    caption: String(localized: "\(home.daily.count) 首 · 每天更新"),
+                    detail: Self.artists(in: home.daily),
+                    action: .open(.aggregate(.daily(provider))), tracks: home.daily)))
+            }
+        case .qishui:
+            slots.append(.card(.init(id: "daily:\(home.id)", provider: provider, artwork: .mix(variant: 0),
+                                     headline: String(localized: "每日推荐"), caption: String(localized: "默认推荐"),
+                                     detail: String(localized: "根据你的口味，一首接一首"), action: .qishuiScene)))
+        }
+        return slots
     }
 
     static func artists(in tracks: [Track], limit: Int = 6) -> String {
