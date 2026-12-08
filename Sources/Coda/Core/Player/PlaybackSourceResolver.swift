@@ -106,7 +106,8 @@ enum PlaybackSourceResolver {
         do {
             return Official(data: try await NeteaseAPI.preferredSongURL(
                 id: track.id, quality: settings.preferredOfficialQuality,
-                alwaysHighest: settings.alwaysHighestAudioQuality))
+                alwaysHighest: settings.wantsHighestAvailable,
+                preferAtmos: settings.preferAtmos))
         } catch {
             return Official(error: error)
         }
@@ -222,7 +223,9 @@ enum PlaybackSourceResolver {
         return [settings.sourcePreference.rawValue,
                 settings.crossPlatformFallback ? "cross" : "own",
                 settings.preferredOfficialQuality.rawValue,
-                settings.preferredThirdPartyQuality.rawValue].joined(separator: "|")
+                settings.preferredThirdPartyQuality.rawValue,
+                settings.wantsHighestAvailable ? "highest" : "expected",
+                settings.preferAtmos ? "atmos" : "stereo"].joined(separator: "|")
     }
     private static var prefetching: Set<Int> = []
 
