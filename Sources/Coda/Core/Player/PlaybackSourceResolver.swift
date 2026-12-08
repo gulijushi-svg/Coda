@@ -103,11 +103,15 @@ enum PlaybackSourceResolver {
     /// Asks the track's own platform.
     static func official(_ track: Track) async -> Official {
         let settings = SettingsManager.shared
+        // Qishui follows its own gear from the player sheet （自动 = 极高）,
+        // not the unified expected-quality preference.
+        let isQishui = track.platformSong?.source == .qishui
         do {
             return Official(data: try await NeteaseAPI.preferredSongURL(
-                id: track.id, quality: settings.preferredOfficialQuality,
-                alwaysHighest: settings.wantsHighestAvailable,
-                preferAtmos: settings.preferAtmos))
+                id: track.id,
+                quality: isQishui ? settings.qishuiGear.audioQuality : settings.preferredOfficialQuality,
+                alwaysHighest: isQishui ? false : settings.wantsHighestAvailable,
+                preferAtmos: isQishui ? false : settings.preferAtmos))
         } catch {
             return Official(error: error)
         }
@@ -225,7 +229,8 @@ enum PlaybackSourceResolver {
                 settings.preferredOfficialQuality.rawValue,
                 settings.preferredThirdPartyQuality.rawValue,
                 settings.wantsHighestAvailable ? "highest" : "expected",
-                settings.preferAtmos ? "atmos" : "stereo"].joined(separator: "|")
+                settings.preferAtmos ? "atmos" : "stereo",
+                settings.qishuiGear.rawValue].joined(separator: "|")
     }
     private static var prefetching: Set<Int> = []
 

@@ -709,7 +709,9 @@ final class PlayerService: ObservableObject {
     private func switchStream(to quality: AudioQuality?, alwaysHighest: Bool, choice: PlaybackSourceChoice?) async {
         guard !isSwitchingAudioQuality else { return }
         let settings = SettingsManager.shared
-        if choice == nil {
+        // Qishui picks its gear in the player sheet; that choice lives in
+        // `qishuiGear` and must not rewrite the unified quality preference.
+        if choice == nil, currentTrack?.platformSong?.source != .qishui {
             settings.applyOfficialQuality(quality, alwaysHighest: alwaysHighest)
         }
         guard let track = currentTrack else { return }
@@ -771,7 +773,7 @@ final class PlayerService: ObservableObject {
                     result = try await NeteaseAPI.preferredSongURL(id: track.id,
                         quality: settings.preferredPlaybackQuality, alwaysHighest: true)
                 } else {
-                    result = try await NeteaseAPI.songURL(ids: [track.id], level: settings.audioQuality.rawValue).first
+                    result = try await NeteaseAPI.songURL(ids: [track.id], level: (quality ?? settings.audioQuality).rawValue).first
                 }
                 guard !Task.isCancelled, generation == resolveGeneration,
                       currentTrack?.id == track.id, scope == offlineAccountScope else { return }
@@ -1910,7 +1912,7 @@ final class PlayerService: ObservableObject {
                 cancelQishuiPrefetch()
                 return
             }
-            let quality = SettingsManager.shared.preferredPlaybackQuality
+            let quality = SettingsManager.shared.qishuiGear.audioQuality
             guard qishuiPrefetch?.trackID != next || qishuiPrefetch?.quality != quality else { return }
             cancelQishuiPrefetch()
             qishuiPrefetch = (next, quality, Task {

@@ -860,9 +860,10 @@ final class PlayerService: ObservableObject {
     private func switchStream(to quality: AudioQuality?, alwaysHighest: Bool, choice: PlaybackSourceChoice?) async {
         guard !isSwitchingAudioQuality else { return }
         let settings = SettingsManager.shared
-        let preferenceChanged = choice == nil && (settings.alwaysHighestAudioQuality != alwaysHighest
+        let isQishui = currentTrack?.platformSong?.source == .qishui
+        let preferenceChanged = choice == nil && !isQishui && (settings.alwaysHighestAudioQuality != alwaysHighest
             || (quality.map { $0 != settings.audioQuality } ?? false))
-        if choice == nil {
+        if choice == nil, !isQishui {
             settings.applyOfficialQuality(quality, alwaysHighest: alwaysHighest)
         }
         guard let track = currentTrack else { return }
@@ -929,7 +930,7 @@ final class PlayerService: ObservableObject {
                     data = try await NeteaseAPI.preferredSongURL(id: track.id,
                         quality: settings.preferredPlaybackQuality, alwaysHighest: true)
                 } else {
-                    data = try await NeteaseAPI.songURL(ids: [track.id], level: settings.audioQuality.rawValue).first
+                    data = try await NeteaseAPI.songURL(ids: [track.id], level: (quality ?? settings.audioQuality).rawValue).first
                 }
                 guard !Task.isCancelled, generation == resolveGeneration,
                       currentTrack?.id == track.id, scope == offlineAccountScope else { return }
