@@ -710,8 +710,7 @@ final class PlayerService: ObservableObject {
         guard !isSwitchingAudioQuality else { return }
         let settings = SettingsManager.shared
         if choice == nil {
-            settings.alwaysHighestAudioQuality = alwaysHighest
-            if let quality { settings.audioQuality = quality }
+            settings.applyOfficialQuality(quality, alwaysHighest: alwaysHighest)
         }
         guard let track = currentTrack else { return }
         guard networkState.connected else {

@@ -863,8 +863,7 @@ final class PlayerService: ObservableObject {
         let preferenceChanged = choice == nil && (settings.alwaysHighestAudioQuality != alwaysHighest
             || (quality.map { $0 != settings.audioQuality } ?? false))
         if choice == nil {
-            settings.alwaysHighestAudioQuality = alwaysHighest
-            if let quality { settings.audioQuality = quality }
+            settings.applyOfficialQuality(quality, alwaysHighest: alwaysHighest)
         }
         guard let track = currentTrack else { return }
         guard !usesOfflineQueue else {

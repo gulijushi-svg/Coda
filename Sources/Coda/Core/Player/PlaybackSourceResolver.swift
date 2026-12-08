@@ -4,7 +4,7 @@ import Foundation
 struct PlaybackFailure: Equatable, Sendable {
     let platform: String
     /// What the track's own platform answered.
-    let official: String?
+    var official: String?
     var sources: [UnblockResolver.Failure] = []
 
     /// The song and each thing that was tried, one per line.
@@ -105,20 +105,19 @@ enum PlaybackSourceResolver {
         let settings = SettingsManager.shared
         do {
             return Official(data: try await NeteaseAPI.preferredSongURL(
-                id: track.id, quality: settings.preferredPlaybackQuality,
+                id: track.id, quality: settings.preferredOfficialQuality,
                 alwaysHighest: settings.alwaysHighestAudioQuality))
         } catch {
             return Official(error: error)
         }
     }
 
-    /// Custom build: official platform streams are removed from playback,
-    /// except Qishui, whose own catalog the imported sources cannot search
-    /// (they match by name on NetEase/QQ/Kugou and miss Qishui-only songs).
-    /// Other platforms: only the user's imported sources (e.g. 聆澜)
-    /// resolve a playable URL; platforms still serve search, login and
-    /// playlists. No fallback: a song the imported sources cannot serve
-    /// does not play.
+    /// Custom build: by default （自动） official platform streams are
+    /// removed from playback, except Qishui, whose own catalog the imported
+    /// sources cannot search (they match by name on NetEase/QQ/Kugou and
+    /// miss Qishui-only songs). 设置 → 音源与音质 can switch to 官方
+    /// (own platform, then other platforms) or 第三方 (imported only),
+    /// and turn the cross-platform match off.
     static func resolve(_ track: Track, official known: Official? = nil,
                         excluding excluded: Set<AudioSourceID> = [],
                         purpose: UnblockResolver.Purpose = .playback) async -> Resolution {
@@ -134,7 +133,17 @@ enum PlaybackSourceResolver {
     private static func resolveUncached(_ track: Track, official known: Official? = nil,
                                         excluding excluded: Set<AudioSourceID> = [],
                                         purpose: UnblockResolver.Purpose = .playback) async -> Resolution {
-        if track.platformSong?.source == .qishui {
+        let settings = SettingsManager.shared
+        let preference = settings.sourcePreference
+        let isQishui = track.platformSong?.source == .qishui
+
+        // 官方：the track's own platform first; on failure, other platforms'
+        // official streams when cross-platform fallback is on. Imported
+        // sources are never asked.
+        // 自动 (the default, unchanged) and 汽水 in 自动：Qishui keeps its
+        // native stream, everything else races imported + other platforms.
+        // 第三方：imported sources only, Qishui included.
+        if preference == .official || (preference == .auto && isQishui) {
             let official: Official
             if let known { official = known } else { official = await Self.official(track) }
             let url = official.data?.url.flatMap { track.playbackURL($0) }
@@ -143,21 +152,38 @@ enum PlaybackSourceResolver {
             if let url, official.data?.freeTrialInfo == nil {
                 return Resolution(url: url, data: official.data, failure: failure)
             }
-            let replacement = await importedThenPlatforms(track, excluding: excluded, purpose: purpose)
-            failure.sources = replacement.failures
-            if let source = replacement.source {
-                return Resolution(url: source.url, unblock: source,
+            if settings.crossPlatformFallback {
+                let replacement = await importedThenPlatforms(track, excluding: excluded, purpose: purpose,
+                                                              includeImported: preference == .auto)
+                failure.sources = replacement.failures
+                if let source = replacement.source {
+                    return Resolution(url: source.url, unblock: source,
+                                      attemptedSources: replacement.attemptedSources, failure: failure)
+                }
+                return Resolution(url: url, data: url == nil ? nil : official.data,
                                   attemptedSources: replacement.attemptedSources, failure: failure)
             }
-            return Resolution(url: url, data: url == nil ? nil : official.data,
-                              attemptedSources: replacement.attemptedSources, failure: failure)
+            return Resolution(url: url, data: url == nil ? nil : official.data, failure: failure)
         }
         var failure = PlaybackFailure(platform: platformName(track), official: nil)
-        let replacement = await importedThenPlatforms(track, excluding: excluded, purpose: purpose)
+        let replacement = await importedThenPlatforms(
+            track, excluding: excluded, purpose: purpose,
+            includePlatforms: preference == .auto && settings.crossPlatformFallback)
         failure.sources = replacement.failures
         if let source = replacement.source {
             return Resolution(url: source.url, unblock: source,
                               attemptedSources: replacement.attemptedSources, failure: failure)
+        }
+        // 第三方 with nothing from the scripts: a Qishui preview is still
+        // better than silence, matching the old Qishui fallback.
+        if preference == .thirdParty, isQishui {
+            let official: Official
+            if let known { official = known } else { official = await Self.official(track) }
+            if let url = official.data?.url.flatMap({ track.playbackURL($0) }) {
+                failure.official = reason(official, url: url, track: track)
+                return Resolution(url: url, data: official.data,
+                                  attemptedSources: replacement.attemptedSources, failure: failure)
+            }
         }
         return Resolution(url: nil, data: nil,
                           attemptedSources: replacement.attemptedSources, failure: failure)
@@ -170,10 +196,16 @@ enum PlaybackSourceResolver {
     /// was the long pause on every track switch. The listener asked for
     /// no failure notice, just playback.
     private static func importedThenPlatforms(_ track: Track, excluding excluded: Set<AudioSourceID>,
-                                              purpose: UnblockResolver.Purpose) async -> UnblockResolver.Resolution {
-        await UnblockResolver.resolve(
-            track, quality: SettingsManager.shared.preferredPlaybackQuality,
-            excluding: excluded, purpose: purpose, preferenceWindow: 4)
+                                              purpose: UnblockResolver.Purpose,
+                                              includeImported: Bool = true,
+                                              includePlatforms: Bool = true) async -> UnblockResolver.Resolution {
+        let settings = SettingsManager.shared
+        return await UnblockResolver.resolve(
+            track, quality: settings.preferredOfficialQuality,
+            excluding: excluded, purpose: purpose,
+            includeImported: includeImported, includePlatforms: includePlatforms,
+            thirdPartyQuality: settings.preferredThirdPartyQuality,
+            preferenceWindow: 4)
     }
 
     // MARK: - Next-track prefetch
@@ -181,12 +213,22 @@ enum PlaybackSourceResolver {
     /// Resolved streams kept briefly so switching to the next track (or
     /// back) does not repeat the whole source lookup. Stream URLs expire,
     /// so entries live minutes, not hours.
-    private static var cachedResolutions: [Int: (resolution: Resolution, quality: AudioQuality, date: Date)] = [:]
+    private static var cachedResolutions: [Int: (resolution: Resolution, quality: String, date: Date)] = [:]
+
+    /// Everything that changes which stream a track resolves to; a cached
+    /// answer is only reused while all of it still matches.
+    private static var resolutionKey: String {
+        let settings = SettingsManager.shared
+        return [settings.sourcePreference.rawValue,
+                settings.crossPlatformFallback ? "cross" : "own",
+                settings.preferredOfficialQuality.rawValue,
+                settings.preferredThirdPartyQuality.rawValue].joined(separator: "|")
+    }
     private static var prefetching: Set<Int> = []
 
     private static func cached(_ track: Track) -> Resolution? {
         guard let entry = cachedResolutions[track.id],
-              entry.quality == SettingsManager.shared.preferredPlaybackQuality,
+              entry.quality == resolutionKey,
               Date().timeIntervalSince(entry.date) < 8 * 60 else { return nil }
         return entry.resolution
     }
@@ -196,7 +238,7 @@ enum PlaybackSourceResolver {
         if cachedResolutions.count > 20 {
             cachedResolutions = cachedResolutions.filter { Date().timeIntervalSince($0.value.date) < 8 * 60 }
         }
-        cachedResolutions[track.id] = (resolution, SettingsManager.shared.preferredPlaybackQuality, Date())
+        cachedResolutions[track.id] = (resolution, resolutionKey, Date())
     }
 
     /// Resolve the likely next track while the current one plays, so the
