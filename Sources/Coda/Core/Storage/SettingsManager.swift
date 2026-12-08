@@ -173,6 +173,50 @@ enum ThirdPartyQuality: String, CaseIterable, Identifiable {
     }
 }
 
+/// One stop of the 音源优选 期望音质 slider, spelled the way the official
+/// page spells it. 母带 asks for the master tier and only downgrades when
+/// it cannot be found; 最高 asks for the highest tier a source can serve.
+enum ExpectedQuality: String, CaseIterable, Identifiable {
+    case standard, higher, exhigh, lossless, hires, master, highest
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .standard: return String(localized: "标准")
+        case .higher: return String(localized: "较高")
+        case .exhigh: return String(localized: "极高")
+        case .lossless: return String(localized: "无损")
+        case .hires: return "Hi-Res"
+        case .master: return String(localized: "母带")
+        case .highest: return String(localized: "最高")
+        }
+    }
+
+    /// The unified tier official streams are asked for at this stop.
+    var audioQuality: AudioQuality {
+        switch self {
+        case .standard: return .standard
+        case .higher: return .higher
+        case .exhigh: return .exhigh
+        case .lossless: return .lossless
+        case .hires: return .hires
+        case .master, .highest: return .jymaster
+        }
+    }
+
+    init(_ quality: AudioQuality) {
+        switch quality {
+        case .standard: self = .standard
+        case .higher: self = .higher
+        case .exhigh: self = .exhigh
+        case .lossless: self = .lossless
+        case .hires, .jyeffect, .sky: self = .hires
+        case .jymaster: self = .master
+        }
+    }
+}
+
 /// Whether the current path counts as cellular for per-network quality:
 /// a cellular interface, or an expensive path such as a personal hotspot.
 @MainActor
@@ -209,6 +253,9 @@ final class SettingsManager: ObservableObject {
         static let cellularOfficialQuality = "settings.cellularOfficialQuality"
         static let wifiThirdPartyQuality = "settings.wifiThirdPartyQuality"
         static let cellularThirdPartyQuality = "settings.cellularThirdPartyQuality"
+        static let wifiHighestQuality = "settings.wifiHighestQuality"
+        static let cellularHighestQuality = "settings.cellularHighestQuality"
+        static let preferAtmos = "settings.preferAtmos"
         static let downloadQuality = "settings.downloadQuality"
         static let appearance = "settings.appearance"
         static let showTranslation = "settings.showLyricsTranslation"
@@ -281,18 +328,70 @@ final class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(cellularThirdPartyQuality.rawValue, forKey: Keys.cellularThirdPartyQuality) }
     }
 
+    /// The 最高 stop of the 期望音质 slider, per network; the other stops
+    /// live in the official-quality buckets above （母带 is `.jymaster`).
+    @Published var wifiHighestQuality: Bool {
+        didSet { UserDefaults.standard.set(wifiHighestQuality, forKey: Keys.wifiHighestQuality) }
+    }
+
+    @Published var cellularHighestQuality: Bool {
+        didSet { UserDefaults.standard.set(cellularHighestQuality, forKey: Keys.cellularHighestQuality) }
+    }
+
+    /// 优先全景声： look for a Dolby Atmos （沉浸环绕声） version first and
+    /// fall back to the expected quality when there is none.
+    @Published var preferAtmos: Bool {
+        didSet { UserDefaults.standard.set(preferAtmos, forKey: Keys.preferAtmos) }
+    }
+
     var isCellularNetwork: Bool { NetworkKindMonitor.shared.isCellular }
+
+    /// Whether the network in use sits on the slider's 最高 stop.
+    var wantsHighestAvailable: Bool {
+        guard qualityByNetwork else { return alwaysHighestAudioQuality }
+        return isCellularNetwork ? cellularHighestQuality : wifiHighestQuality
+    }
+
+    func expectedQuality(cellular: Bool) -> ExpectedQuality {
+        if cellular ? cellularHighestQuality : wifiHighestQuality { return .highest }
+        return ExpectedQuality(cellular ? cellularOfficialQuality : wifiOfficialQuality)
+    }
+
+    /// One slider stop writes both buckets for its network, so the
+    /// settings page capsules and the resolver agree with the slider.
+    func setExpectedQuality(_ expected: ExpectedQuality, cellular: Bool) {
+        qualityByNetwork = true
+        if cellular {
+            cellularHighestQuality = expected == .highest
+            cellularOfficialQuality = expected.audioQuality
+            cellularThirdPartyQuality = ThirdPartyQuality(expected.audioQuality)
+        } else {
+            wifiHighestQuality = expected == .highest
+            wifiOfficialQuality = expected.audioQuality
+            wifiThirdPartyQuality = ThirdPartyQuality(expected.audioQuality)
+        }
+        if cellular == isCellularNetwork {
+            // Not `applyOfficialQuality`: that would clear the 最高 flag
+            // just set above.
+            audioQuality = expected.audioQuality
+            alwaysHighestAudioQuality = false
+        }
+    }
 
     /// The official tier for the network in use (or the single preference).
     var preferredOfficialQuality: AudioQuality {
-        if alwaysHighestAudioQuality { return .jymaster }
-        guard qualityByNetwork else { return audioQuality }
+        guard qualityByNetwork else {
+            return alwaysHighestAudioQuality ? .jymaster : audioQuality
+        }
+        // 母带 and 最高 both ask for the master tier; 最高 additionally
+        // probes the tiers below it for anything higher that exists
+        // (see `wantsHighestAvailable`).
         return isCellularNetwork ? cellularOfficialQuality : wifiOfficialQuality
     }
 
     /// The tier imported sources are asked for on the network in use.
     var preferredThirdPartyQuality: AudioQuality {
-        if alwaysHighestAudioQuality { return .hires }
+        if !qualityByNetwork, alwaysHighestAudioQuality { return .hires }
         // Without per-network quality the Wi-Fi bucket is the single
         // third-party preference (seeded from the old unified quality).
         guard qualityByNetwork else { return wifiThirdPartyQuality.audioQuality }
@@ -300,8 +399,7 @@ final class SettingsManager: ObservableObject {
     }
 
     var preferredPlaybackQuality: AudioQuality {
-        if qualityByNetwork { return preferredOfficialQuality }
-        return alwaysHighestAudioQuality ? .jymaster : audioQuality
+        preferredOfficialQuality
     }
 
     /// The player-page quality picker writes through here so a per-network
@@ -311,7 +409,13 @@ final class SettingsManager: ObservableObject {
         guard let quality else { return }
         audioQuality = quality
         if qualityByNetwork {
-            if isCellularNetwork { cellularOfficialQuality = quality } else { wifiOfficialQuality = quality }
+            if isCellularNetwork {
+                cellularOfficialQuality = quality
+                cellularHighestQuality = alwaysHighest
+            } else {
+                wifiOfficialQuality = quality
+                wifiHighestQuality = alwaysHighest
+            }
         }
     }
 
@@ -524,6 +628,9 @@ final class SettingsManager: ObservableObject {
             .flatMap(ThirdPartyQuality.init) ?? ThirdPartyQuality(storedQuality)
         cellularThirdPartyQuality = defaults.string(forKey: Keys.cellularThirdPartyQuality)
             .flatMap(ThirdPartyQuality.init) ?? ThirdPartyQuality(storedQuality)
+        wifiHighestQuality = defaults.bool(forKey: Keys.wifiHighestQuality)
+        cellularHighestQuality = defaults.bool(forKey: Keys.cellularHighestQuality)
+        preferAtmos = defaults.bool(forKey: Keys.preferAtmos)
         _ = NetworkKindMonitor.shared
         autoPreferSource = defaults.bool(forKey: Keys.autoPreferSource)
         downloadQuality = defaults.string(forKey: Keys.downloadQuality).flatMap(DownloadQuality.init) ?? .followPlayback
