@@ -484,8 +484,7 @@ final class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(showLyricsTranslation, forKey: Keys.showTranslation) }
     }
 
-    /// Check for updates on launch. When off, no update sheet appears
-    /// automatically; the user can still check manually (#42).
+    /// Update checks/prompts are disabled entirely; kept only for stored-value compatibility.
     @Published var autoCheckUpdates: Bool {
         didSet {
             UserDefaults.standard.set(autoCheckUpdates, forKey: Keys.autoCheckUpdates)
@@ -655,7 +654,8 @@ final class SettingsManager: ObservableObject {
         defaults.set(annotation.rawValue, forKey: Keys.annotation)
         defaults.set(true, forKey: Keys.verbatimLyrics)
         Keys.legacyUnblock.forEach(defaults.removeObject(forKey:))
-        autoCheckUpdates = defaults.object(forKey: Keys.autoCheckUpdates) as? Bool ?? true
+        autoCheckUpdates = false
+        defaults.set(false, forKey: Keys.autoCheckUpdates)
         showDesktopLyrics = defaults.object(forKey: Keys.desktopLyrics) as? Bool ?? false
         #if os(macOS)
         automixEnabled = defaults.object(forKey: Keys.automix) as? Bool ?? false
