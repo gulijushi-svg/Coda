@@ -33,7 +33,6 @@ struct AggregateHomeView: View {
                     } else {
                         AggregateFeaturedRow(slots: slots, resetKey: providerKey)
                             .pageHeaderTopPadding(8)
-                        ShufflePlayButtons()
                         // One flat list, one view per section: platforms that expand into a
                         // changing number of rows make the lazy stack lose track of its rows.
                         ForEach(AggregateSection.all(in: model.homes, featured: featured)) { section in
@@ -610,63 +609,6 @@ private struct AggregateSongsPage: View {
                 } label: { PlaylistMoreLabel() }
                 .accessibilityLabel("更多操作")
             }
-        }
-    }
-}
-
-
-/// Big 随机播放 / 全部播放 buttons: merge every signed-in platform's
-/// liked-songs playlist and play it shuffled or in order.
-private struct ShufflePlayButtons: View {
-    @ObservedObject private var mode = AggregateMode.shared
-    @State private var loading = false
-    private var phoneLayout = PhonePageLayout()
-
-    var body: some View {
-        HStack(spacing: Theme.Spacing.control) {
-            Button { play(shuffled: true) } label: {
-                Label("随机播放", systemImage: "shuffle")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(Theme.accent)
-            Button { play(shuffled: false) } label: {
-                Label("全部播放", systemImage: "play.fill")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
-            }
-            .buttonStyle(.bordered)
-        }
-        .disabled(loading)
-        .opacity(loading ? 0.6 : 1)
-        .padding(.horizontal, phoneLayout.contentInset)
-    }
-
-    private func play(shuffled: Bool) {
-        guard !loading else { return }
-        loading = true
-        Task {
-            defer { loading = false }
-            var tracks: [Track] = []
-            var seen = Set<Int>()
-            for provider in mode.browsingProviders {
-                guard let liked = mode.playlists(of: provider).first(where: \.isLikedSongsList)
-                        ?? mode.playlists(of: provider).first else { continue }
-                let fetched = try? await MusicProviderContext.scope(provider) {
-                    try await NeteaseAPI.playlistDetail(id: liked.id).playlist.tracks
-                }
-                for track in fetched ?? [] where seen.insert(track.id).inserted {
-                    tracks.append(track)
-                }
-            }
-            guard !tracks.isEmpty else { return }
-            let player = PlayerService.shared
-            if shuffled, !player.shuffleEnabled { player.toggleShuffle() }
-            if !shuffled, player.shuffleEnabled { player.toggleShuffle() }
-            player.play(tracks: shuffled ? tracks.shuffled() : tracks, source: .none)
         }
     }
 }
