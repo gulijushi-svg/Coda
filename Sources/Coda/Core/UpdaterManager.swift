@@ -13,41 +13,19 @@ final class UpdaterManager: ObservableObject {
     private let controller: SPUStandardUpdaterController?
 
     private init() {
-        guard let key = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String, !key.isEmpty,
-              Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String != nil else {
-            controller = nil
-            return
-        }
-        let controller = SPUStandardUpdaterController(
-            startingUpdater: true,
-            updaterDelegate: nil,
-            userDriverDelegate: nil
-        )
-        self.controller = controller
-        controller.updater.publisher(for: \.canCheckForUpdates)
-            .receive(on: DispatchQueue.main)
-            .assign(to: &$canCheckForUpdates)
-        controller.updater.automaticallyChecksForUpdates = SettingsManager.shared.autoCheckUpdates
+        // Update checks/prompts are disabled entirely.
+        controller = nil
     }
 
     /// Toggle Sparkle's scheduled update checks (#42).
-    func setAutomaticChecks(_ enabled: Bool) {
-        controller?.updater.automaticallyChecksForUpdates = enabled
-    }
+    func setAutomaticChecks(_ enabled: Bool) {}
 
-    func checkForUpdates() {
-        controller?.checkForUpdates(nil)
-    }
+    func checkForUpdates() {}
 }
 
 struct CheckForUpdatesButton: View {
-    @ObservedObject private var updater = UpdaterManager.shared
-
     var body: some View {
-        Button("检查更新…") {
-            updater.checkForUpdates()
-        }
-        .disabled(!updater.canCheckForUpdates)
+        EmptyView()
     }
 }
 #else
