@@ -111,6 +111,7 @@ final class AudioPlaybackDeck: NSObject {
         steadyBufferDuration = max(bufferDuration, 8)
         item.preferredForwardBufferDuration = source.isFileURL ? steadyBufferDuration : 5
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+        attachEffectTap(to: item)
         let player = AVPlayer(playerItem: item)
         player.automaticallyWaitsToMinimizeStalling = false
         player.volume = outputVolume
@@ -121,6 +122,17 @@ final class AudioPlaybackDeck: NSObject {
         return await withCheckedContinuation { continuation in
             loadContinuation = continuation
             if wantsPlayback { player.playImmediately(atRate: playbackRate) }
+        }
+    }
+
+    /// 音效 DSP tap. Attached unconditionally: bypass is a no-op in the
+    /// tap, and attaching later would need an item rebuild. The audio
+    /// track loads async; the mix lands before/just after first sound.
+    private func attachEffectTap(to item: AVPlayerItem) {
+        Task { @MainActor in
+            guard let track = try? await item.asset.loadTracks(withMediaType: .audio).first,
+                  self.playerItem === item else { return }
+            item.audioMix = AudioEffectProcessor.shared.audioMix(for: track)
         }
     }
 
