@@ -36,24 +36,9 @@ final class IOSUpdater: NSObject, ObservableObject {
     nonisolated(unsafe) private var pendingDownloadFilename = "Coda.ipa"
 
     func check(interactive: Bool) {
-        // Keep a network update sheet from stealing input during transition UI tests.
-        if !interactive && ProcessInfo.processInfo.environment["CODA_PLAYER_TRANSITION_DIAGNOSTICS"] == "1" { return }
-        phase = .checking
-        if interactive { showSheet = true }
-        Task {
-            do {
-                let latest = try await ReleaseChecker.latest()
-                if ReleaseChecker.isNewer(latest.version, than: ReleaseChecker.currentVersion) {
-                    phase = .available(latest)
-                    showSheet = true
-                } else {
-                    phase = .upToDate
-                    if !interactive { showSheet = false }
-                }
-            } catch {
-                phase = .failed(error.localizedDescription)
-            }
-        }
+        // Update prompts are disabled entirely: never check, never show a sheet.
+        phase = .idle
+        showSheet = false
     }
 
     /// TrollStore path (Dopamine-style): hand the remote IPA URL straight to

@@ -22,8 +22,6 @@ struct AboutSections<LicensesRoute: Hashable>: View {
             }
             .textSelection(.enabled)
 
-            AboutUpdateRows()
-
             if let url = info.websiteURL {
                 AboutLinkRow(title: "官网", systemImage: "globe", detail: AppAboutInfo.displayAddress(url), url: url)
             }
@@ -62,34 +60,6 @@ struct AboutSections<LicensesRoute: Hashable>: View {
                 Text("Coda 是非官方的第三方客户端，与各音乐平台无关。音乐内容与数据均来自当前选择的音乐平台，版权归原权利人所有。")
             }
         }
-    }
-}
-
-private struct AboutUpdateRows: View {
-    @EnvironmentObject private var settings: SettingsManager
-    #if os(macOS)
-    @ObservedObject private var updater = UpdaterManager.shared
-    #endif
-
-    var body: some View {
-        Toggle(isOn: $settings.autoCheckUpdates) {
-            Label("启动时自动检查更新", systemImage: "clock.arrow.circlepath")
-        }
-        Button {
-            #if os(iOS)
-            IOSUpdater.shared.check(interactive: true)
-            #else
-            updater.checkForUpdates()
-            #endif
-        } label: {
-            Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        #if os(macOS)
-        .disabled(!updater.canCheckForUpdates)
-        #endif
     }
 }
 
