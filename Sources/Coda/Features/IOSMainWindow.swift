@@ -800,7 +800,6 @@ public struct IOSMainWindow: View {
     @StateObject private var account = AccountStore.shared
     @StateObject private var settings = SettingsManager.shared
     @StateObject private var toasts = ToastCenter.shared
-    @StateObject private var updater = IOSUpdater.shared
     @StateObject private var artworkStore = NowPlayingArtworkStore()
     @State private var pendingPlayerDestination: (() -> Void)?
     @Namespace private var nowPlayingTransition
@@ -880,15 +879,9 @@ public struct IOSMainWindow: View {
             .task {
                 await DownloadManager.shared.start()
                 await account.bootstrap()
-                if settings.autoCheckUpdates {
-                    IOSUpdater.shared.check(interactive: false)
-                }
             }
             .task(id: needsSharedArtwork) {
                 artworkStore.setArtworkNeeded(needsSharedArtwork)
-            }
-            .sheet(isPresented: $updater.showSheet) {
-                IOSUpdaterSheet()
             }
             .sheet(isPresented: $showLogin) {
                 LoginSheet()
