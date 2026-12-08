@@ -10,6 +10,7 @@ struct NowPlayingQualityControl: View {
     @State private var loading = false
     @State private var failed = false
     @State private var showsQualitySheet = false
+    @State private var sheetTab = 0
 
     private var currentQuality: AudioQuality? {
         player.servedQuality.flatMap(AudioQuality.init(rawValue:))
@@ -138,7 +139,7 @@ struct NowPlayingQualityControl: View {
             if isQishuiSheet { qishuiGearSheet } else { capsuleSheet }
         }
         #if os(iOS)
-        .presentationDetents(isQishuiSheet ? [.fraction(0.72)] : [.height(190)])
+        .presentationDetents(isQishuiSheet ? [.fraction(0.85)] : [.height(190)])
         .presentationDragIndicator(.visible)
         #else
         .frame(width: 460, height: isQishuiSheet ? 560 : 190)
@@ -150,7 +151,129 @@ struct NowPlayingQualityControl: View {
     /// and re-resolves the current song at that tier (highest below it
     /// when the song does not serve it).
     private var qishuiGearSheet: some View {
-        ScrollView {
+        VStack(spacing: 0) {
+            HStack(spacing: 34) {
+                sheetTabButton(String(localized: "音质"), 0)
+                sheetTabButton(String(localized: "音效"), 1)
+            }
+            .frame(maxWidth: .infinity)
+            .overlay(alignment: .trailing) {
+                Button { showsQualitySheet = false } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(.white.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, 16)
+                .accessibilityLabel("关闭")
+            }
+            .padding(.top, 22)
+            .padding(.bottom, 12)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    speakerCard
+                    if sheetTab == 0 { gearList } else { effectGrid }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 30)
+            }
+        }
+        .background(Color(white: 0.13).ignoresSafeArea())
+    }
+
+    private func sheetTabButton(_ title: String, _ index: Int) -> some View {
+        Button { withAnimation(.easeOut(duration: 0.2)) { sheetTab = index } } label: {
+            VStack(spacing: 5) {
+                Text(title)
+                    .font(.system(size: 17, weight: sheetTab == index ? .semibold : .regular))
+                    .foregroundStyle(sheetTab == index ? .white : .white.opacity(0.5))
+                Capsule()
+                    .fill(sheetTab == index ? Color(red: 0.2, green: 0.75, blue: 1) : .clear)
+                    .frame(width: 16, height: 3)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var speakerCard: some View {
+        Toggle(isOn: $settings.speakerEnhancement) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("当前为扬声器播放")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text("外放听感增强：切掉手机喇叭放不出的超低频")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+        }
+        .tint(Color(red: 0.2, green: 0.75, blue: 1))
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(.white.opacity(0.08)))
+    }
+
+    @ViewBuilder
+    private var effectGrid: some View {
+        if [.sky, .hires].contains(settings.qishuiGear) {
+            Text("当前档位（全景声 / 录音室音质）不叠加音效，选一个音效会自动退回极高音质。")
+                .font(.system(size: 12))
+                .foregroundStyle(.orange)
+        }
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10),
+                            GridItem(.flexible(), spacing: 10)], spacing: 10) {
+            ForEach(AudioEffectPreset.allCases.filter { $0 != .none }) { preset in
+                let selected = settings.audioEffect == preset
+                Button { pickEffect(preset) } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(preset.title)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            Text("SVIP")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.white.opacity(0.22),
+                                            in: RoundedRectangle(cornerRadius: 5))
+                        }
+                        Text(preset.subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.55))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(selected ? Color(red: 0.1, green: 0.45, blue: 0.55)
+                                       : .white.opacity(0.07)))
+                    .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(selected ? Color(red: 0.2, green: 0.75, blue: 1) : .clear,
+                                lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+    }
+
+    private func pickEffect(_ preset: AudioEffectPreset) {
+        // Tapping the active effect turns it off （原声）.
+        settings.audioEffect = settings.audioEffect == preset ? .none : preset
+        // Qishui rule: 全景声/录音室 cannot stack effects.
+        if settings.audioEffect != .none, [.sky, .hires].contains(settings.qishuiGear) {
+            settings.qishuiGear = .exhigh
+            Task { await player.switchAudioQuality(to: .exhigh, alwaysHighest: false) }
+        }
+    }
+
+    private var gearList: some View {
             VStack(alignment: .leading, spacing: 0) {
                 gearRow(name: String(localized: "自动选择"),
                         detail: String(localized: "极高音质，起播最快"),
@@ -183,11 +306,7 @@ struct NowPlayingQualityControl: View {
                     .foregroundStyle(.white.opacity(0.55))
                     .padding(.top, 18)
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 26)
             .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .background(Color(white: 0.13).ignoresSafeArea())
     }
 
     private func gearRow(name: String, detail: String, premium: Bool,
