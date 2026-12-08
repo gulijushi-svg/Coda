@@ -46,13 +46,17 @@ enum UnblockResolver {
         excluding excluded: Set<AudioSourceID> = [],
         purpose: Purpose = .playback,
         importedOnly: Bool = false,
+        includeImported: Bool = true,
+        includePlatforms: Bool = true,
+        thirdPartyQuality: AudioQuality? = nil,
         preferenceWindow: TimeInterval = UnblockResolver.preferenceWindow
     ) async -> Resolution {
         let query = UnblockQuery(track: track)
         let origin = AudioSourceID(platform: query.origin)
         var usable: [any UnblockSource] = []
         for source in parallelSources where source.id != origin && !excluded.contains(source.id)
-            && (!importedOnly || source.id.isImported) {
+            && (!importedOnly || source.id.isImported)
+            && (source.id.isImported ? includeImported : includePlatforms) {
             if await source.isAvailable() { usable.append(source) }
         }
         let ordered = await order(usable)
@@ -60,7 +64,9 @@ enum UnblockResolver {
         var attempted = Set<AudioSourceID>()
         var failures: [Failure] = []
         if !ordered.isEmpty {
-            let (winner, failed) = await race(ordered, query: query, quality: quality, preferenceWindow: preferenceWindow)
+            let (winner, failed) = await race(ordered, query: query, quality: quality,
+                                              thirdPartyQuality: thirdPartyQuality ?? quality,
+                                              preferenceWindow: preferenceWindow)
             failures = failed
             attempted.formUnion(failed.map(\.source))
             if let winner {
@@ -69,7 +75,7 @@ enum UnblockResolver {
             }
         }
 
-        guard purpose == .playback, !importedOnly, lastSource.id != origin, !excluded.contains(lastSource.id),
+        guard purpose == .playback, !importedOnly, includePlatforms, lastSource.id != origin, !excluded.contains(lastSource.id),
               !Task.isCancelled, await lastSource.isAvailable()
         else { return Resolution(source: nil, attemptedSources: attempted, failures: failures) }
         attempted.insert(lastSource.id)
@@ -116,13 +122,15 @@ enum UnblockResolver {
         _ sources: [any UnblockSource],
         query: UnblockQuery,
         quality: AudioQuality,
+        thirdPartyQuality: AudioQuality? = nil,
         preferenceWindow: TimeInterval = UnblockResolver.preferenceWindow
     ) async -> (ResolvedAudioSource?, [Failure]) {
         await withTaskGroup(of: Event.self) { group in
             for (index, source) in sources.enumerated() {
                 let timeout = source.id.isImported ? importedTimeout : sourceTimeout
+                let wanted = source.id.isImported ? (thirdPartyQuality ?? quality) : quality
                 group.addTask {
-                    .finished(index, await attempt(source, query: query, quality: quality, timeout: timeout))
+                    .finished(index, await attempt(source, query: query, quality: wanted, timeout: timeout))
                 }
             }
             group.addTask {
