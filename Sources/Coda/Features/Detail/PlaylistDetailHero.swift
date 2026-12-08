@@ -325,7 +325,8 @@ struct PlaylistPrimaryActions<More: View>: View {
                         .font(Theme.Typography.cardTitle)
                         .frame(minWidth: 116, maxWidth: .infinity)
                         .frame(height: PlaylistActionMetrics.height)
-                        .compatGlass(interactive: true, in: Capsule())
+                        .foregroundStyle(colorScheme == .dark ? .black : .white)
+                        .background(colorScheme == .dark ? Color.white : Color.black, in: Capsule())
                         .contentShape(Capsule())
                 }
                 .disabled(!canPlay)
