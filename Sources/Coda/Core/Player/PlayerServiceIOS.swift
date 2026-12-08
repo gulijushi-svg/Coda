@@ -1472,9 +1472,7 @@ final class PlayerService: ObservableObject {
 
     private func handleUnplayable(_ track: Track) {
         consecutiveFailures += 1
-        let failure = playbackFailure ?? PlaybackFailure(
-            platform: PlaybackSourceResolver.platformName(track), official: String(localized: "没有返回播放地址"))
-        ToastCenter.shared.show(failure.message(for: track))
+        // No failure notice: unplayable songs skip quietly.
         guard isPlaying else {
             clearEngine()
             releaseCurrentPlaybackResources()
