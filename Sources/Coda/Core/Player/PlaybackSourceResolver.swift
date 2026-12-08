@@ -112,13 +112,36 @@ enum PlaybackSourceResolver {
         }
     }
 
-    /// Custom build: official platform streams are removed from playback.
-    /// Only the user's imported sources (e.g. 聆澜) resolve a playable URL;
-    /// the platforms still serve search, login and playlists. No fallback:
-    /// a song the imported sources cannot serve does not play.
+    /// Custom build: official platform streams are removed from playback,
+    /// except Qishui, whose own catalog the imported sources cannot search
+    /// (they match by name on NetEase/QQ/Kugou and miss Qishui-only songs).
+    /// Other platforms: only the user's imported sources (e.g. 聆澜)
+    /// resolve a playable URL; platforms still serve search, login and
+    /// playlists. No fallback: a song the imported sources cannot serve
+    /// does not play.
     static func resolve(_ track: Track, official known: Official? = nil,
                         excluding excluded: Set<AudioSourceID> = [],
                         purpose: UnblockResolver.Purpose = .playback) async -> Resolution {
+        if track.platformSong?.source == .qishui {
+            let official: Official
+            if let known { official = known } else { official = await Self.official(track) }
+            let url = official.data?.url.flatMap { track.playbackURL($0) }
+            var failure = PlaybackFailure(platform: platformName(track),
+                                          official: reason(official, url: url, track: track))
+            if let url, official.data?.freeTrialInfo == nil {
+                return Resolution(url: url, data: official.data, failure: failure)
+            }
+            let replacement = await UnblockResolver.resolve(
+                track, quality: SettingsManager.shared.preferredPlaybackQuality,
+                excluding: excluded, purpose: purpose, importedOnly: true)
+            failure.sources = replacement.failures
+            if let source = replacement.source {
+                return Resolution(url: source.url, unblock: source,
+                                  attemptedSources: replacement.attemptedSources, failure: failure)
+            }
+            return Resolution(url: url, data: url == nil ? nil : official.data,
+                              attemptedSources: replacement.attemptedSources, failure: failure)
+        }
         var failure = PlaybackFailure(platform: platformName(track), official: nil)
         let replacement = await UnblockResolver.resolve(
             track, quality: SettingsManager.shared.preferredPlaybackQuality,
