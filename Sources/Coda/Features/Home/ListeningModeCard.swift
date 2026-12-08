@@ -31,7 +31,7 @@ struct ListeningModeCard: View {
         Button(action: action) {
             ZStack(alignment: .bottomLeading) {
                 Rectangle()
-                    .fill(.white)
+                    .fill(.white.opacity(0.08))
                     .frame(width: side, height: side)
                 icon
                     .renderingMode(.template)
@@ -50,15 +50,15 @@ struct ListeningModeCard: View {
                     .padding(.bottom, 11 * scale)
             }
             .overlay(alignment: .topTrailing) { indicator.padding(13 * scale) }
-            .foregroundStyle(.red)
+            .foregroundStyle(.white)
             .frame(width: side, height: side)
             .clipShape(shape)
             .overlay {
-                shape.strokeBorder(.primary.opacity(0.08), lineWidth: 0.5)
+                shape.strokeBorder(.white.opacity(0.18), lineWidth: 0.5)
                 // Inset, so the ring also reads against a light page.
                 if isCurrent {
                     RoundedRectangle(cornerRadius: Self.cornerRadius - 3, style: .continuous)
-                        .strokeBorder(.red.opacity(0.9), lineWidth: 1.5)
+                        .strokeBorder(.white.opacity(0.9), lineWidth: 1.5)
                         .padding(3)
                 }
             }
@@ -84,12 +84,12 @@ struct ListeningModeCard: View {
         case .idle:
             EmptyView()
         case .loading:
-            ProgressView().controlSize(.small).tint(.red)
+            ProgressView().controlSize(.small).tint(.white)
                 #if os(macOS)
                 .colorScheme(.dark)
                 #endif
         case .current(let isPlaying):
-            PlayingIndicator(animating: isPlaying, color: .red)
+            PlayingIndicator(animating: isPlaying, color: .white)
         }
     }
 }
