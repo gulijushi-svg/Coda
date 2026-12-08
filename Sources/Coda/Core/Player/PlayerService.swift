@@ -1978,13 +1978,7 @@ final class PlayerService: ObservableObject {
     private func streamFallbackFailed(_ error: Error) {
         isBuffering = false
         consecutiveFailures += 1
-        let reason = PlaybackFailure.describe(error)
-        if let track = currentTrack {
-            ToastCenter.shared.show(PlaybackFailure(
-                platform: unblockSource ?? PlaybackSourceResolver.platformName(track), official: reason).message(for: track))
-        } else {
-            ToastCenter.shared.show(String(localized: "播放失败：\(reason)"))
-        }
+        // No failure notice: unplayable songs skip quietly.
         if consecutiveFailures < 5 {
             advanceToNext(userInitiated: false)
         } else {
