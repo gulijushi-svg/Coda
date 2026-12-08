@@ -1,5 +1,8 @@
 import Network
 import SwiftUI
+#if os(iOS)
+import AVFoundation
+#endif
 
 enum AudioQuality: String, CaseIterable, Identifiable {
     case standard
@@ -217,6 +220,126 @@ enum ExpectedQuality: String, CaseIterable, Identifiable {
     }
 }
 
+/// The Qishui quality gear picked in the player sheet, spelled the way
+/// YinDuo/Qishui spell the tiers. `auto` is 自动选择： 极高 for the fastest
+/// start. A named gear asks for that tier; playback takes it when the
+/// song serves it, else the highest tier below it.
+enum QishuiGear: String, CaseIterable, Identifiable {
+    case auto, sky, jymaster, hires, jyeffect, lossless, exhigh, higher, standard
+
+    var id: String { rawValue }
+
+    /// The tier cap handed to Qishui playback resolution.
+    var audioQuality: AudioQuality {
+        switch self {
+        case .auto, .exhigh: return .exhigh
+        case .sky: return .sky
+        case .jymaster: return .jymaster
+        case .hires: return .hires
+        case .jyeffect: return .jyeffect
+        case .lossless: return .lossless
+        case .higher: return .higher
+        case .standard: return .standard
+        }
+    }
+
+    init(_ quality: AudioQuality) {
+        switch quality {
+        case .sky: self = .sky
+        case .jymaster: self = .jymaster
+        case .hires: self = .hires
+        case .jyeffect: self = .jyeffect
+        case .lossless: self = .lossless
+        case .exhigh: self = .exhigh
+        case .higher: self = .higher
+        case .standard: self = .standard
+        }
+    }
+}
+
+/// 音效 presets from the player sheet (YinDuo/Qishui layout). Each is an
+/// internal DSP curve — there is no user EQ. `none` is the original sound.
+enum AudioEffectPreset: String, CaseIterable, Identifiable {
+    case none, intelligent, surround360, bass, vocal, threeD, hifiLive, electronic, rock, vinyl
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .none: return String(localized: "原声")
+        case .intelligent: return String(localized: "智能音效")
+        case .surround360: return String(localized: "360 环绕 Pro")
+        case .bass: return String(localized: "超重低音")
+        case .vocal: return String(localized: "清澈人声")
+        case .threeD: return String(localized: "3D 音效")
+        case .hifiLive: return String(localized: "HIFI 现场")
+        case .electronic: return String(localized: "动感电音")
+        case .rock: return String(localized: "摇滚音效")
+        case .vinyl: return String(localized: "复古黑胶")
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .none: return ""
+        case .intelligent: return String(localized: "跟随曲风智能适配")
+        case .surround360: return String(localized: "多角度超大声场体验")
+        case .bass: return String(localized: "澎湃低音带来更多震撼")
+        case .vocal: return String(localized: "更具穿透力的人声体验")
+        case .threeD: return String(localized: "足不出户享受现场")
+        case .hifiLive: return String(localized: "亲临最 high 音乐现场")
+        case .electronic: return String(localized: "独具一格电子音乐风格")
+        case .rock: return String(localized: "再现饱含激情音乐节奏")
+        case .vinyl: return String(localized: "老唱片的温暖质感")
+        }
+    }
+
+    /// Ten-band curve at 31…16k Hz, dB.
+    var gains: [Float] {
+        switch self {
+        case .none: return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        case .intelligent: return [2, 2, 1, 0, 0, 0, 1, 1, 2, 2]
+        case .surround360: return [3, 3, 1, 0, -1, 0, 1, 2, 3, 3]
+        case .bass: return [8, 7, 5, 3, 1, 0, 0, 0, 0, 0]
+        case .vocal: return [-3, -2, -1, 1, 3, 4, 4, 2, 0, -1]
+        case .threeD: return [3, 2, 1, 0, -1, 0, 1, 2, 3, 3]
+        case .hifiLive: return [3, 3, 2, 0, 0, 1, 2, 3, 3, 2]
+        case .electronic: return [6, 5, 1, 0, -2, 1, 0, 1, 5, 6]
+        case .rock: return [5, 4, 2, -1, -2, -1, 2, 4, 5, 5]
+        case .vinyl: return [2, 2, 2, 1, 0, 0, -1, -3, -5, -7]
+        }
+    }
+
+    var width: Float {
+        switch self {
+        case .surround360: return 1.6
+        case .threeD: return 1.8
+        case .hifiLive: return 1.3
+        case .intelligent: return 1.15
+        case .vocal: return 0.9
+        case .vinyl: return 0.6
+        default: return 1
+        }
+    }
+
+    var ambience: Float {
+        switch self {
+        case .hifiLive: return 0.22
+        case .threeD: return 0.14
+        case .surround360: return 0.1
+        default: return 0
+        }
+    }
+
+    var saturation: Float {
+        switch self {
+        case .vinyl: return 0.5
+        case .rock: return 0.2
+        default: return 0
+        }
+    }
+}
+
 /// Whether the current path counts as cellular for per-network quality:
 /// a cellular interface, or an expensive path such as a personal hotspot.
 @MainActor
@@ -256,6 +379,9 @@ final class SettingsManager: ObservableObject {
         static let wifiHighestQuality = "settings.wifiHighestQuality"
         static let cellularHighestQuality = "settings.cellularHighestQuality"
         static let preferAtmos = "settings.preferAtmos"
+        static let qishuiGear = "settings.qishuiGear"
+        static let audioEffect = "settings.audioEffect"
+        static let speakerEnhancement = "settings.speakerEnhancement"
         static let downloadQuality = "settings.downloadQuality"
         static let appearance = "settings.appearance"
         static let showTranslation = "settings.showLyricsTranslation"
@@ -342,6 +468,43 @@ final class SettingsManager: ObservableObject {
     /// fall back to the expected quality when there is none.
     @Published var preferAtmos: Bool {
         didSet { UserDefaults.standard.set(preferAtmos, forKey: Keys.preferAtmos) }
+    }
+
+    /// Qishui-only quality gear from the player sheet; does not touch the
+    /// unified official/third-party quality preferences.
+    @Published var qishuiGear: QishuiGear {
+        didSet { UserDefaults.standard.set(qishuiGear.rawValue, forKey: Keys.qishuiGear) }
+    }
+
+    /// 音效 preset applied by the AVPlayer DSP tap (iOS).
+    @Published var audioEffect: AudioEffectPreset {
+        didSet {
+            UserDefaults.standard.set(audioEffect.rawValue, forKey: Keys.audioEffect)
+            applyAudioEffects()
+        }
+    }
+
+    /// 外放增强： high-pass + presence, only while output is the speaker.
+    @Published var speakerEnhancement: Bool {
+        didSet {
+            UserDefaults.standard.set(speakerEnhancement, forKey: Keys.speakerEnhancement)
+            applyAudioEffects()
+        }
+    }
+
+    /// Push the current preset to the DSP tap. Speaker enhancement only
+    /// engages on the built-in speaker route.
+    func applyAudioEffects() {
+        #if os(iOS)
+        let onSpeaker = AVAudioSession.sharedInstance().currentRoute.outputs
+            .contains { $0.portType == .builtInSpeaker }
+        AudioEffectProcessor.shared.update(.init(
+            gains: audioEffect.gains,
+            width: audioEffect.width,
+            ambience: audioEffect.ambience,
+            saturation: audioEffect.saturation,
+            speaker: speakerEnhancement && onSpeaker))
+        #endif
     }
 
     var isCellularNetwork: Bool { NetworkKindMonitor.shared.isCellular }
@@ -630,6 +793,10 @@ final class SettingsManager: ObservableObject {
         wifiHighestQuality = defaults.bool(forKey: Keys.wifiHighestQuality)
         cellularHighestQuality = defaults.bool(forKey: Keys.cellularHighestQuality)
         preferAtmos = defaults.bool(forKey: Keys.preferAtmos)
+        qishuiGear = defaults.string(forKey: Keys.qishuiGear).flatMap(QishuiGear.init) ?? .auto
+        audioEffect = defaults.string(forKey: Keys.audioEffect)
+            .flatMap(AudioEffectPreset.init) ?? .none
+        speakerEnhancement = defaults.bool(forKey: Keys.speakerEnhancement)
         _ = NetworkKindMonitor.shared
         autoPreferSource = defaults.bool(forKey: Keys.autoPreferSource)
         downloadQuality = defaults.string(forKey: Keys.downloadQuality).flatMap(DownloadQuality.init) ?? .followPlayback
@@ -682,5 +849,14 @@ final class SettingsManager: ObservableObject {
             max(storedAmbientBackgroundIntensity, Self.mainWindowAmbientBackgroundIntensityRange.lowerBound),
             Self.mainWindowAmbientBackgroundIntensityRange.upperBound
         )
+        applyAudioEffects()
+        #if os(iOS)
+        // Speaker enhancement follows the output route.
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.applyAudioEffects() }
+        }
+        #endif
     }
 }
