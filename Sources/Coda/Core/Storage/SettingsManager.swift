@@ -1,3 +1,4 @@
+import Network
 import SwiftUI
 
 enum AudioQuality: String, CaseIterable, Identifiable {
@@ -106,6 +107,90 @@ enum LyricsAnnotation: String, CaseIterable, Identifiable {
     }
 }
 
+
+/// Which streams playback may use. `auto` is the long-standing behaviour:
+/// imported sources and the other platforms race (Qishui keeps its own
+/// native stream first); the track's own official stream is not used.
+enum PlaybackSourcePreference: String, CaseIterable, Identifiable {
+    case auto
+    case official
+    case thirdParty
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .auto: return String(localized: "自动")
+        case .official: return String(localized: "官方")
+        case .thirdParty: return String(localized: "第三方")
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .auto: return String(localized: "优先使用已启用的第三方音源，播不了时自动找其它平台的同一首歌")
+        case .official: return String(localized: "只使用各平台官方播放地址")
+        case .thirdParty: return String(localized: "只使用已启用的第三方音源")
+        }
+    }
+}
+
+/// The tiers imported (LX) sources serve, spelled the way Beans spells them.
+enum ThirdPartyQuality: String, CaseIterable, Identifiable {
+    case k128 = "128k"
+    case k320 = "320k"
+    case flac
+    case flac24 = "flac24bit"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .k128: return "128k"
+        case .k320: return "320k"
+        case .flac: return String(localized: "无损 FLAC")
+        case .flac24: return String(localized: "FLAC 24 位")
+        }
+    }
+
+    /// The unified tier the resolver asks imported sources for.
+    var audioQuality: AudioQuality {
+        switch self {
+        case .k128: return .standard
+        case .k320: return .exhigh
+        case .flac: return .lossless
+        case .flac24: return .hires
+        }
+    }
+
+    init(_ quality: AudioQuality) {
+        switch quality {
+        case .standard: self = .k128
+        case .higher, .exhigh: self = .k320
+        case .lossless: self = .flac
+        case .hires, .jyeffect, .sky, .jymaster: self = .flac24
+        }
+    }
+}
+
+/// Whether the current path counts as cellular for per-network quality:
+/// a cellular interface, or an expensive path such as a personal hotspot.
+@MainActor
+final class NetworkKindMonitor: ObservableObject {
+    static let shared = NetworkKindMonitor()
+
+    @Published private(set) var isCellular = false
+    private let monitor = NWPathMonitor()
+
+    private init() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            let cellular = path.usesInterfaceType(.cellular) || path.isExpensive
+            Task { @MainActor in self?.isCellular = cellular }
+        }
+        monitor.start(queue: DispatchQueue(label: "wow.caicai.coda.network-kind"))
+    }
+}
+
 @MainActor
 final class SettingsManager: ObservableObject {
     static let shared = SettingsManager()
@@ -117,6 +202,13 @@ final class SettingsManager: ObservableObject {
         static let quality = "settings.audioQuality"
         static let highestQuality = "settings.alwaysHighestAudioQuality"
         static let autoPreferSource = "settings.autoPreferSource"
+        static let sourcePreference = "settings.playbackSourcePreference"
+        static let crossPlatformFallback = "settings.crossPlatformFallback"
+        static let qualityByNetwork = "settings.qualityByNetwork"
+        static let wifiOfficialQuality = "settings.wifiOfficialQuality"
+        static let cellularOfficialQuality = "settings.cellularOfficialQuality"
+        static let wifiThirdPartyQuality = "settings.wifiThirdPartyQuality"
+        static let cellularThirdPartyQuality = "settings.cellularThirdPartyQuality"
         static let downloadQuality = "settings.downloadQuality"
         static let appearance = "settings.appearance"
         static let showTranslation = "settings.showLyricsTranslation"
@@ -158,8 +250,69 @@ final class SettingsManager: ObservableObject {
         didSet { UserDefaults.standard.set(alwaysHighestAudioQuality, forKey: Keys.highestQuality) }
     }
 
+    /// 自动 / 官方 / 第三方；see `PlaybackSourcePreference`.
+    @Published var sourcePreference: PlaybackSourcePreference {
+        didSet { UserDefaults.standard.set(sourcePreference.rawValue, forKey: Keys.sourcePreference) }
+    }
+
+    /// On failure, match the same song on other platforms.
+    @Published var crossPlatformFallback: Bool {
+        didSet { UserDefaults.standard.set(crossPlatformFallback, forKey: Keys.crossPlatformFallback) }
+    }
+
+    /// Pick quality separately for Wi-Fi and cellular.
+    @Published var qualityByNetwork: Bool {
+        didSet { UserDefaults.standard.set(qualityByNetwork, forKey: Keys.qualityByNetwork) }
+    }
+
+    @Published var wifiOfficialQuality: AudioQuality {
+        didSet { UserDefaults.standard.set(wifiOfficialQuality.rawValue, forKey: Keys.wifiOfficialQuality) }
+    }
+
+    @Published var cellularOfficialQuality: AudioQuality {
+        didSet { UserDefaults.standard.set(cellularOfficialQuality.rawValue, forKey: Keys.cellularOfficialQuality) }
+    }
+
+    @Published var wifiThirdPartyQuality: ThirdPartyQuality {
+        didSet { UserDefaults.standard.set(wifiThirdPartyQuality.rawValue, forKey: Keys.wifiThirdPartyQuality) }
+    }
+
+    @Published var cellularThirdPartyQuality: ThirdPartyQuality {
+        didSet { UserDefaults.standard.set(cellularThirdPartyQuality.rawValue, forKey: Keys.cellularThirdPartyQuality) }
+    }
+
+    var isCellularNetwork: Bool { NetworkKindMonitor.shared.isCellular }
+
+    /// The official tier for the network in use (or the single preference).
+    var preferredOfficialQuality: AudioQuality {
+        if alwaysHighestAudioQuality { return .jymaster }
+        guard qualityByNetwork else { return audioQuality }
+        return isCellularNetwork ? cellularOfficialQuality : wifiOfficialQuality
+    }
+
+    /// The tier imported sources are asked for on the network in use.
+    var preferredThirdPartyQuality: AudioQuality {
+        if alwaysHighestAudioQuality { return .hires }
+        // Without per-network quality the Wi-Fi bucket is the single
+        // third-party preference (seeded from the old unified quality).
+        guard qualityByNetwork else { return wifiThirdPartyQuality.audioQuality }
+        return (isCellularNetwork ? cellularThirdPartyQuality : wifiThirdPartyQuality).audioQuality
+    }
+
     var preferredPlaybackQuality: AudioQuality {
-        alwaysHighestAudioQuality ? .jymaster : audioQuality
+        if qualityByNetwork { return preferredOfficialQuality }
+        return alwaysHighestAudioQuality ? .jymaster : audioQuality
+    }
+
+    /// The player-page quality picker writes through here so a per-network
+    /// choice updates the bucket for the network in use, not just the base.
+    func applyOfficialQuality(_ quality: AudioQuality?, alwaysHighest: Bool) {
+        alwaysHighestAudioQuality = alwaysHighest
+        guard let quality else { return }
+        audioQuality = quality
+        if qualityByNetwork {
+            if isCellularNetwork { cellularOfficialQuality = quality } else { wifiOfficialQuality = quality }
+        }
     }
 
     /// Kept per device: what fits one device's storage may not fit another's.
@@ -171,7 +324,7 @@ final class SettingsManager: ObservableObject {
     /// highest" to the best tier a custom source can serve.
     var preferredDownloadQuality: AudioQuality {
         if let fixed = downloadQuality.fixedQuality { return fixed }
-        return alwaysHighestAudioQuality ? .hires : audioQuality
+        return preferredThirdPartyQuality
     }
 
     static let audioCacheSizeRangeMB = 100...10_000
@@ -354,8 +507,24 @@ final class SettingsManager: ObservableObject {
     }
     private init() {
         let defaults = UserDefaults.standard
-        audioQuality = defaults.string(forKey: Keys.quality).flatMap(AudioQuality.init) ?? .exhigh
+        let storedQuality = defaults.string(forKey: Keys.quality).flatMap(AudioQuality.init) ?? .exhigh
+        audioQuality = storedQuality
         alwaysHighestAudioQuality = defaults.bool(forKey: Keys.highestQuality)
+        sourcePreference = defaults.string(forKey: Keys.sourcePreference)
+            .flatMap(PlaybackSourcePreference.init) ?? .auto
+        crossPlatformFallback = defaults.object(forKey: Keys.crossPlatformFallback) as? Bool ?? true
+        qualityByNetwork = defaults.bool(forKey: Keys.qualityByNetwork)
+        // Seeded from the single preference, so turning per-network on
+        // changes nothing until a capsule is tapped.
+        wifiOfficialQuality = defaults.string(forKey: Keys.wifiOfficialQuality)
+            .flatMap(AudioQuality.init) ?? storedQuality
+        cellularOfficialQuality = defaults.string(forKey: Keys.cellularOfficialQuality)
+            .flatMap(AudioQuality.init) ?? storedQuality
+        wifiThirdPartyQuality = defaults.string(forKey: Keys.wifiThirdPartyQuality)
+            .flatMap(ThirdPartyQuality.init) ?? ThirdPartyQuality(storedQuality)
+        cellularThirdPartyQuality = defaults.string(forKey: Keys.cellularThirdPartyQuality)
+            .flatMap(ThirdPartyQuality.init) ?? ThirdPartyQuality(storedQuality)
+        _ = NetworkKindMonitor.shared
         autoPreferSource = defaults.bool(forKey: Keys.autoPreferSource)
         downloadQuality = defaults.string(forKey: Keys.downloadQuality).flatMap(DownloadQuality.init) ?? .followPlayback
         enableAudioCache = defaults.object(forKey: Keys.enableAudioCache) as? Bool ?? true
