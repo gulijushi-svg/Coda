@@ -127,14 +127,30 @@ struct AppleMusicAPITests {
         #expect(parsed.lines[0].text == "Hello world")
         #expect(parsed.lines[0].words?.count == 2)
         #expect(parsed.lines[0].translation == "你好世界")
-        #expect(parsed.lines[0].romaji == "ha-lo wo-rld")
         #expect(parsed.lines[1].text == "晴天")
         #expect(parsed.lines[1].words?.map(\.text) == ["晴", "天"])
         #expect(parsed.lines[1].translation == "Sunny Day")
-        #expect(parsed.lines[1].romaji == "Qing Tian")
+        #expect(parsed.timeline?.map(\.romanization) == ["ha-lo wo-rld", "Qing Tian"])
 
         let quality = try #require(LyricsMatching.qualityScore(response, duration: 180))
         #expect(quality > 24)
+
+        // Japanese lyrics keep their TTML transliteration on ParsedLyrics.lines.romaji too.
+        let jpTTML = """
+        <tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal">
+          <head><metadata><iTunesMetadata xmlns="http://music.apple.com/lyric-ttml-internal">
+            <translations><translation xml:lang="zh-Hans-CN"><text for="L1">如果这是一场梦</text></translation></translations>
+            <transliterations><transliteration xml:lang="ja-Latn"><text for="L1">yume naraba</text></transliteration></transliterations>
+          </iTunesMetadata></metadata></head>
+          <body><div>
+            <p begin="00:01.000" end="00:03.000" itunes:key="L1"><span begin="00:01.000" end="00:02.000">夢</span><span begin="00:02.000" end="00:03.000">ならば</span></p>
+          </div></body>
+        </tt>
+        """
+        let jpParsed = LyricsParser.parse(try #require(AppleMusicTTMLParser.parseTTML(jpTTML)))
+        #expect(jpParsed.lines.count == 1)
+        #expect(jpParsed.lines[0].translation == "如果这是一场梦")
+        #expect(jpParsed.lines[0].romaji == "yume naraba")
     }
 
     @Test func ttmlParseBestPrefersLocalizedSyllableOverBaseLine() throws {
