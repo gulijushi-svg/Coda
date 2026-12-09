@@ -106,7 +106,7 @@ actor AppleMusicDeveloperTokenStore {
 
     init(configuration: URLSessionConfiguration? = nil,
          cacheURL: URL? = CodaPaths.networkCache.appendingPathComponent("apple-music-dev-token.json"),
-         now: @escaping @Sendable () -> Date = Date.init) {
+         now: @escaping @Sendable () -> Date = { Date() }) {
         let config = configuration ?? {
             let c = URLSessionConfiguration.ephemeral
             c.timeoutIntervalForRequest = 15

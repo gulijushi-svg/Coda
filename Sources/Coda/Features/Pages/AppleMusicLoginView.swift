@@ -141,7 +141,7 @@ struct AppleMusicLoginPanel: View {
                     .padding(.horizontal, Theme.Spacing.component)
             }
         }
-        .onChange(of: isVerifying) { verifying in
+        .appleMusicOnChange(of: isVerifying) { verifying in
             isBusy = verifying
         }
         .onDisappear {
@@ -287,7 +287,7 @@ struct AppleMusicWebLoginSheet: View {
         }
         .frame(minWidth: 820, minHeight: 640)
         .interactiveDismissDisabled(isVerifying)
-        .onChange(of: session.captured) { captured in
+        .appleMusicOnChange(of: session.captured) { captured in
             if let captured { onCaptured(captured) }
         }
         #else
@@ -321,7 +321,7 @@ struct AppleMusicWebLoginSheet: View {
             }
         }
         .interactiveDismissDisabled(isVerifying)
-        .onChange(of: session.captured) { captured in
+        .appleMusicOnChange(of: session.captured) { captured in
             if let captured { onCaptured(captured) }
         }
         #endif
@@ -383,6 +383,21 @@ struct AppleMusicWebLoginSheet: View {
         }
         .padding(.horizontal, Theme.Spacing.component)
         .padding(.vertical, Theme.Spacing.small)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func appleMusicOnChange<V: Equatable>(of value: V, perform action: @escaping (V) -> Void) -> some View {
+        #if os(macOS)
+        onChange(of: value) { _, newValue in action(newValue) }
+        #else
+        if #available(iOS 17, *) {
+            onChange(of: value) { _, newValue in action(newValue) }
+        } else {
+            onChange(of: value, perform: action)
+        }
+        #endif
     }
 }
 
