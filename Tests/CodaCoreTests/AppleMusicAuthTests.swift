@@ -334,9 +334,7 @@ private final class AppleMusicMockURLProtocol: URLProtocol, @unchecked Sendable 
         lock.withLock { _ = handlers.removeValue(forKey: id) }
     }
 
-    override class func canInit(with request: URLRequest) -> Bool {
-        request.value(forHTTPHeaderField: "X-Test-Handler") != nil
-    }
+    override class func canInit(with request: URLRequest) -> Bool { true }
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
