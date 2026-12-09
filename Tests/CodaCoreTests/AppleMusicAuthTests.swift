@@ -293,14 +293,22 @@ struct AppleMusicAuthTests {
         #expect(AppleMusicAuth.validSession(decoded.accounts[0].credentials))
     }
 
-    @Test func serviceCatalogExposesOnlyLoginAndProfileInPhaseOne() {
-        #expect(MusicProvider.appleMusic.supports(.login))
-        #expect(MusicProvider.appleMusic.supports(.profile))
-        for feature in MusicServiceFeature.allCases where feature != .login && feature != .profile {
-            #expect(!MusicProvider.appleMusic.supports(feature))
+    @Test func serviceCatalogExposesFullAppleMusicCapabilities() {
+        let supported: Set<MusicServiceFeature> = [
+            .login, .profile,
+            .recommendedPlaylists, .recommendedSongs, .dailySongs, .newAlbums,
+            .toplists, .toplistSongs, .playlistDetail, .songDetails,
+            .userPlaylists, .likedSongs, .favoriteChanges, .collectionAlbums, .collectionArtists,
+            .searchSongs, .searchArtists, .searchAlbums, .searchPlaylists, .searchSuggestions,
+            .albumDetail, .artistDetail, .artistAlbums,
+            .playback, .lyrics,
+            .playlistCreation, .playlistTrackAddition, .playlistSubscriptions, .recentPlays,
+        ]
+        for feature in MusicServiceFeature.allCases {
+            #expect(MusicProvider.appleMusic.supports(feature) == supported.contains(feature), "Feature \(feature)")
         }
-        #expect(MusicProvider.appleMusic.homeModules.isEmpty)
-        #expect(MusicProvider.appleMusic.homeDiscoverySlots.isEmpty)
+        #expect(MusicProvider.appleMusic.homeModules == [.discovery(.playlists), .discovery(.trending), .albums])
+        #expect(MusicProvider.appleMusic.homeDiscoverySlots == [.playlists, .trending])
     }
 }
 

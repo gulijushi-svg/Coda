@@ -1660,7 +1660,7 @@ final class PlayerService: ObservableObject {
         // Qishui decrypts a whole file per request, so it is never asked here.
         var official = official
         if official == nil, settings.alwaysHighestAudioQuality, !usesOfflineQueue,
-           track.platformSong?.source != .qishui {
+           track.platformSong?.source != .qishui, track.platformSong?.source != .appleMusic {
             official = await PlaybackSourceResolver.official(track)
             guard generation == resolveGeneration else { return }
         }
@@ -1738,7 +1738,10 @@ final class PlayerService: ObservableObject {
         currentUnblockSourceID = resolved.unblockSource?.id
         if resolved.isTrial {
             isTrial = true
-            ToastCenter.shared.show(String(localized: "VIP 歌曲，当前为试听片段"))
+            let notice = track.platformSong?.source == .appleMusic
+                ? String(localized: "Apple Music 当前为 30 秒试听，登录其他平台或导入第三方音源可播完整版")
+                : String(localized: "VIP 歌曲，当前为试听片段")
+            ToastCenter.shared.show(notice)
         }
 
         if resolved.url.isFileURL {
@@ -2094,7 +2097,7 @@ final class PlayerService: ObservableObject {
         // network, and "always highest" asks only the platform first.
         var official: PlaybackSourceResolver.Official?
         if SettingsManager.shared.alwaysHighestAudioQuality, !usesOfflineQueue,
-           track.platformSong?.source != .qishui {
+           track.platformSong?.source != .qishui, track.platformSong?.source != .appleMusic {
             official = await PlaybackSourceResolver.official(track)
         }
         if let cached = await cachedSource(for: track, official: official) { return cached }

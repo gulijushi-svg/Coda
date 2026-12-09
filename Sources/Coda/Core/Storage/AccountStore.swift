@@ -296,7 +296,7 @@ final class AccountStore: ObservableObject {
             ToastCenter.shared.show(String(localized: "登录后即可收藏歌曲"))
             return
         }
-        let serialize = provider == .qishui || provider == .qq || provider == .bodian
+        let serialize = provider == .qishui || provider == .qq || provider == .bodian || provider == .appleMusic
         let session = sessionRevision
         if serialize {
             guard pendingPlatformLikes[trackID] == nil else { return }
@@ -465,13 +465,13 @@ final class AccountStore: ObservableObject {
                 let favorites = try await PlatformMusicAPI.shared.playlistDetail(id: liked.id).playlist.tracks
                 try MusicProviderContext.shared.check(ticket)
                 guard libraryRefresh.accepts(refresh), mutation == mutationRevision,
-                      (provider != .qishui && provider != .bodian) || pendingPlatformLikes.isEmpty else { return }
+                      (provider != .qishui && provider != .bodian && provider != .appleMusic) || pendingPlatformLikes.isEmpty else { return }
                 likedTrackIDs = Set(favorites.map(\.id))
             } else if provider == .qishui {
                 guard mutation == mutationRevision, pendingPlatformLikes.isEmpty else { return }
                 likedTrackIDs = []
             }
-            if provider == .qishui || provider == .qq || provider == .bodian { NowPlayingManager.shared.refreshLikeState() }
+            if provider == .qishui || provider == .qq || provider == .bodian || provider == .appleMusic { NowPlayingManager.shared.refreshLikeState() }
             let covered = userPlaylists.map(PlatformMusicAPI.shared.applyingLikedCover)
             if covered != userPlaylists { userPlaylists = covered }
             success = true

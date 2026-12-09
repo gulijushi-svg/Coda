@@ -32,7 +32,7 @@ jobs:
         run: swift build
 
       - name: Test
-        run: swift test --filter "AppleMusicAuthTests|AggregateModeTests|AggregateExploreTests|MusicServiceCatalogTests|MusicProviderTests|CustomSourceTests"
+        run: swift test --filter "AppleMusicAuthTests|AppleMusicAPITests|AlternativeLyricsTests|LyricsIdentityTests|HomeDiscoveryTests|AggregateModeTests|AggregateExploreTests|MusicServiceCatalogTests|MusicProviderTests|CustomSourceTests"
 
       # Same invocation as release.yml, minus signing / notarization: the
       # script's own ad-hoc signature is all an unsigned build gets.

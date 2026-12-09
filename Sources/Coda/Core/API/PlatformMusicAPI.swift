@@ -29,6 +29,7 @@ final class PlatformMusicAPI {
     private var qqFMScene: QQMusicRecommendationMode?
     /// Each chart's leading songs from `home/bangNew`, shown on the home toplist cards.
     private var bodianChartPreviews: [String: [ProviderSong]] = [:]
+    private var appleMusicChartPreviews: [String: [ProviderSong]] = [:]
     private var qqFMRecentIDs: [Int] = []
     private init() {}
 
@@ -107,12 +108,13 @@ final class PlatformMusicAPI {
     func register(_ song: ProviderSong) throws -> Track {
         let provider = source(song.source)
         let handles = provider == .qq ? [song.qqMid] : [song.kugouHash?.lowercased(), song.kugouAlbumAudioId]
-        let value = song.bodian?.musicID ?? song.qishui?.trackID ?? handles.compactMap { $0 }.first(where: { !$0.isEmpty }) ?? String(song.id)
+        let value = song.appleMusic?.songID ?? song.bodian?.musicID ?? song.qishui?.trackID ?? handles.compactMap { $0 }.first(where: { !$0.isEmpty }) ?? String(song.id)
         let cloud = song.kugouCloud
         let id = Self.identifier(provider: provider, kind: cloud == nil ? "song" : "cloud", value: cloud.map { "\($0.ownerID):\($0.fileID):\(value)" } ?? value)
         registerKugouReferences(song)
         registerQishuiReferences(song)
         registerBodianReferences(song)
+        registerAppleMusicReferences(song)
         catalog.songs[id] = Self.preferredPlaybackMetadata(cached: catalog.songs[id], incoming: song)
         persist()
         var artists = [ArtistRef(id: 0, name: song.artists)]
@@ -154,6 +156,16 @@ final class PlatformMusicAPI {
             }
             if let albumID = reference.albumID, !albumID.isEmpty {
                 album = AlbumRef(id: Self.identifier(provider: .qishui, kind: "album", value: albumID),
+                                 name: song.album, picUrl: album.picUrl)
+            }
+        } else if let reference = song.appleMusic {
+            if let credits = reference.artists?.filter({ !$0.id.isEmpty }), !credits.isEmpty {
+                artists = credits.map {
+                    ArtistRef(id: Self.identifier(provider: .appleMusic, kind: "artist", value: $0.id), name: $0.name)
+                }
+            }
+            if let albumID = reference.albumID, !albumID.isEmpty {
+                album = AlbumRef(id: Self.identifier(provider: .appleMusic, kind: "album", value: albumID),
                                  name: song.album, picUrl: album.picUrl)
             }
         }
@@ -209,15 +221,46 @@ final class PlatformMusicAPI {
         }
     }
 
+    private func registerAppleMusicReferences(_ song: ProviderSong) {
+        guard let reference = song.appleMusic else { return }
+        for artist in reference.artists ?? [] where !artist.id.isEmpty {
+            let id = Self.identifier(provider: .appleMusic, kind: "artist", value: artist.id)
+            if catalog.artists[id]?.coverURL == nil { catalog.artists[id] = artist }
+        }
+        if let albumID = reference.albumID, !albumID.isEmpty {
+            let id = Self.identifier(provider: .appleMusic, kind: "album", value: albumID)
+            if catalog.albums[id] == nil {
+                catalog.albums[id] = ProviderAlbum(id: albumID, name: song.album, artistName: song.artists,
+                    coverURL: song.coverURL, source: .appleMusic, trackCount: nil)
+            }
+        }
+    }
+
     func restore(_ track: Track) {
         guard let song = track.platformSong else { return }
         registerKugouReferences(song)
         registerQishuiReferences(song)
         registerBodianReferences(song)
+        registerAppleMusicReferences(song)
         catalog.songs[track.id] = Self.preferredPlaybackMetadata(cached: catalog.songs[track.id], incoming: song)
     }
 
     static func preferredPlaybackMetadata(cached: ProviderSong?, incoming: ProviderSong) -> ProviderSong {
+        if let cached, incoming.source == .appleMusic, cached.source == .appleMusic,
+           let cachedRef = cached.appleMusic, let incomingRef = incoming.appleMusic {
+            var merged = incoming
+            merged.appleMusic = AppleMusicTrackReference(
+                songID: incomingRef.songID,
+                catalogID: incomingRef.catalogID ?? cachedRef.catalogID,
+                libraryID: incomingRef.libraryID ?? cachedRef.libraryID,
+                albumID: incomingRef.albumID ?? cachedRef.albumID,
+                artists: incomingRef.artists ?? cachedRef.artists,
+                previewURL: incomingRef.previewURL ?? cachedRef.previewURL,
+                storefront: incomingRef.storefront ?? cachedRef.storefront,
+                audioTraits: incomingRef.audioTraits ?? cachedRef.audioTraits
+            )
+            return merged
+        }
         guard let cached, incoming.source == .kugou, cached.source == incoming.source,
               cached.kugouCloud == incoming.kugouCloud,
               cached.kugouHash?.lowercased() == incoming.kugouHash?.lowercased(),
@@ -236,11 +279,11 @@ final class PlatformMusicAPI {
     func tracks(_ songs: [ProviderSong]) throws -> [Track] { try songs.map(register) }
     func playlist(_ item: ProviderPlaylist, owned: Bool = false, liked: Bool = false, chart: Bool = false) throws -> PlaylistSummary {
         let kind = item.qishui?.radio != nil || item.isQQRadio == true ? "radio" : (chart ? "chart" : "playlist")
-        let id = Self.identifier(provider: source(item.source), kind: kind, value: item.bodian?.playlistID ?? item.qishui?.playlistID ?? String(item.id))
+        let id = Self.identifier(provider: source(item.source), kind: kind, value: item.appleMusic?.playlistID ?? item.bodian?.playlistID ?? item.qishui?.playlistID ?? String(item.id))
         var metadata = item
         // The catalog is shared across accounts. Subscription state belongs to
         // the active library and must never be restored from this metadata.
-        if item.source == .qishui || item.source == .bodian { metadata.isSubscribed = nil }
+        if item.source == .qishui || item.source == .bodian || item.source == .appleMusic { metadata.isSubscribed = nil }
         catalog.playlists[id] = metadata
         if chart { catalog.charts.insert(id) }
         persist()
@@ -259,6 +302,7 @@ final class PlatformMusicAPI {
         let items: [ProviderPlaylist]
         if provider == .qishui { items = try await QishuiMusicAPI.shared.recommendedPlaylists(limit: limit) }
         else if provider == .bodian { items = try await BodianMusicAPI.shared.recommendedPlaylists(limit: limit) }
+        else if provider == .appleMusic { items = try await AppleMusicAPI.shared.recommendedPlaylists(limit: limit) }
         else if provider == .qq { items = try await qqRecommendedPlaylists(limit: limit) }
         else if provider == .kugou { items = try await KugouMusicAPI.shared.recommendPlaylists(limit: limit) }
         else { throw MusicProviderError.unsupported }
@@ -290,6 +334,10 @@ final class PlatformMusicAPI {
         } else if provider == .bodian {
             let charts = try await BodianMusicAPI.shared.charts()
             bodianChartPreviews = Dictionary(charts.map { ($0.playlist.bodian?.playlistID ?? "", $0.preview) }, uniquingKeysWith: { $1 })
+            items = charts.map(\.playlist)
+        } else if provider == .appleMusic {
+            let charts = try await AppleMusicAPI.shared.charts()
+            appleMusicChartPreviews = Dictionary(charts.map { ($0.playlist.appleMusic?.playlistID ?? "", $0.preview) }, uniquingKeysWith: { $1 })
             items = charts.map(\.playlist)
         } else if provider == .qq {
             items = try await QQMusicAPI.shared.topLists().map { .init(id: $0.id, name: $0.name, coverURL: $0.coverURL, source: .qq) }
@@ -325,6 +373,8 @@ final class PlatformMusicAPI {
             }
         } else if provider == .bodian {
             items = try await BodianMusicAPI.shared.userPlaylists()
+        } else if provider == .appleMusic {
+            items = try await AppleMusicAPI.shared.userPlaylists()
         } else if provider == .qq {
             items = try await QQMusicAPI.shared.userPlaylists(uin: QQMusicAuth.shared.playlistUin)
         } else if provider == .kugou {
@@ -345,7 +395,7 @@ final class PlatformMusicAPI {
             var deleted = catalog.pendingDeleted ?? [:]; deleted[key] = reconciled.remaining; catalog.pendingDeleted = deleted
         }
         return try items.map {
-            try playlist($0, owned: (provider != .qishui && provider != .bodian) || $0.isSubscribed != true, liked: isFavoritesPlaylist($0))
+            try playlist($0, owned: (provider != .qishui && provider != .bodian && provider != .appleMusic) || $0.isSubscribed != true, liked: isFavoritesPlaylist($0))
         }
     }
     private func reconcileCreatedPlaylists(remote: [ProviderPlaylist], ownerID: String) -> [ProviderPlaylist] {
@@ -383,6 +433,7 @@ final class PlatformMusicAPI {
     private func isFavoritesPlaylist(_ item: ProviderPlaylist) -> Bool {
         if item.source == .qishui { return item.qishui?.type == 1 }
         if item.source == .bodian { return item.bodian != nil && item.bodian?.playlistID == BodianMusicAPI.shared.favoritesID }
+        if item.source == .appleMusic { return item.appleMusic?.isLibrarySongs == true }
         if item.source == .qq { return item.id == QQMusicAPI.qqLikedPlaylistID }
         return ["我喜欢", "我的喜欢", "我喜欢的音乐", "喜欢的音乐"].contains(item.name)
     }
@@ -447,6 +498,20 @@ final class PlatformMusicAPI {
             }
             item.isSubscribed = AccountStore.shared.isSubscribed(playlistID: id)
             }
+        } else if provider == .appleMusic {
+            guard let reference = item.appleMusic else { throw MusicProviderError.missingTrack }
+            let response = try await AppleMusicAPI.shared.playlistDetail(reference)
+            songs = response.songs
+            if var metadata = response.playlist, !metadata.name.isEmpty {
+                metadata.appleMusic = reference
+                metadata.coverURL = metadata.coverURL ?? item.coverURL ?? songs.first?.coverURL
+                metadata.ownerID = metadata.ownerID ?? item.ownerID
+                metadata.isOwned = item.isOwned ?? metadata.isOwned
+                item = metadata
+            } else if item.coverURL == nil {
+                item.coverURL = songs.first?.coverURL
+            }
+            item.isSubscribed = AccountStore.shared.isSubscribed(playlistID: id)
         } else if catalog.charts.contains(id) {
             songs = try await (provider == .qq ? QQMusicAPI.shared.topListSongs(topid: item.id, limit: 100) : KugouMusicAPI.shared.rankSongs(rankID: item.id))
         } else {
@@ -459,15 +524,17 @@ final class PlatformMusicAPI {
         }
         try MusicProviderContext.shared.check(ticket)
         let mapped = try tracks(songs)
-        let liked = provider == .qishui || provider == .bodian ? isFavoritesPlaylist(item) : item.id == QQMusicAPI.qqLikedPlaylistID
+        let liked = (provider == .qishui || provider == .bodian || provider == .appleMusic) ? isFavoritesPlaylist(item) : item.id == QQMusicAPI.qqLikedPlaylistID
         if isFavoritesPlaylist(item), !isQishuiChart(id) { rememberLikedCover(id: id, firstTrack: mapped.first) }
         let owned: Bool
         switch provider {
         case .qishui: owned = QishuiMusicAPI.shared.isLoggedIn && (liked || item.ownerID == QishuiMusicAPI.shared.userID)
         case .bodian: owned = BodianMusicAPI.shared.isLoggedIn && (liked || item.ownerID == BodianMusicAPI.shared.userID)
+        case .appleMusic: owned = AppleMusicAuth.shared.isLoggedIn && (liked || item.isOwned == true)
         default: owned = item.id == QQMusicAPI.qqLikedPlaylistID
         }
-        var detail = PlaylistDetail(summary: try playlist(item, owned: owned, liked: liked, chart: isQishuiChart(id)))
+        let isChart = isQishuiChart(id) || (provider == .appleMusic && item.appleMusic?.isChart == true)
+        var detail = PlaylistDetail(summary: try playlist(item, owned: owned, liked: liked, chart: isChart))
         detail.qishuiFeed = feed
         detail.tracks = mapped
         detail.trackIds = mapped.map { TrackIDRef(id: $0.id) }
@@ -490,6 +557,13 @@ final class PlatformMusicAPI {
     func isBodianCollectible(_ id: Int) -> Bool {
         guard let item = catalog.playlists[id], let reference = item.bodian else { return false }
         return reference.aiIndex == nil && reference.isChart != true && !isFavoritesPlaylist(item)
+    }
+
+    /// Virtual charts and 「资料库歌曲」 cannot be subscribed as playlists.
+    func isAppleMusicCollectible(_ id: Int) -> Bool {
+        guard let item = catalog.playlists[id], let reference = item.appleMusic else { return false }
+        return !reference.isLibrary && !reference.isLibrarySongs && reference.playlistID != AppleMusicAPI.topSongsChartID
+            && (reference.catalogID?.isEmpty == false || !reference.playlistID.isEmpty)
     }
 
     func isQishuiChart(_ id: Int) -> Bool {
@@ -518,6 +592,10 @@ final class PlatformMusicAPI {
             try MusicProviderContext.shared.check(ticket)
             if songs.count < preview.count { songs = preview }
             if !songs.isEmpty { return (try tracks(Array(songs.prefix(10))), [:], [:]) }
+        }
+        if provider == .appleMusic, let reference = catalog.playlists[id]?.appleMusic {
+            let preview = appleMusicChartPreviews[reference.playlistID] ?? []
+            if !preview.isEmpty { return (try tracks(Array(preview.prefix(10))), [:], [:]) }
         }
         guard provider == .qq else {
             return (Array(try await playlistDetail(id: id).playlist.tracks.prefix(10)), [:], [:])
@@ -575,6 +653,8 @@ final class PlatformMusicAPI {
         } else if provider == .bodian {
             // 「潮趣日推」is the first home AI playlist and Bodian's daily picks.
             songs = try await fm ? BodianMusicAPI.shared.personalFM() : BodianMusicAPI.shared.aiPlaylist(index: 0, passRecName: "").songs
+        } else if provider == .appleMusic {
+            songs = try await AppleMusicAPI.shared.dailySongs(limit: 30)
         } else { songs = try await (fm ? KugouMusicAPI.shared.personalFM() : KugouMusicAPI.shared.everydayRecommend()) }
         try MusicProviderContext.shared.check(ticket)
         return try tracks(songs)
@@ -728,6 +808,13 @@ final class PlatformMusicAPI {
         case .bodian:
             guard let musicID = item.bodian?.musicID else { throw MusicProviderError.missingTrack }
             try await BodianMusicAPI.shared.setLiked(musicID: musicID, liked: liked)
+        case .appleMusic:
+            guard liked else { throw MusicProviderError.unsupported }
+            let sf = item.appleMusic?.storefront ?? AppleMusicAPI.shared.storefront
+            guard let catalogID = await AppleMusicAPI.shared.resolveCatalogSongID(for: item, storefront: sf) else {
+                throw MusicProviderError.missingTrack
+            }
+            try await AppleMusicAPI.shared.addToLibrary(resourceType: "songs", catalogID: catalogID)
         case .kugou:
             let list = try await kugouLikedList()
             if liked { try await KugouMusicAPI.shared.addSongs(listID: list.id, songs: [item]) }
@@ -768,6 +855,7 @@ final class PlatformMusicAPI {
                 artistCount: type == .artists ? page.total : nil, playlistCount: type == .playlists ? page.total : nil)
         }
         if provider == .bodian { return try await bodianSearch(keyword, type: type, limit: limit, offset: offset, ticket: ticket) }
+        if provider == .appleMusic { return try await appleMusicSearch(keyword, type: type, limit: limit, offset: offset, ticket: ticket) }
         if provider == .qq {
             let response: QQMusicAPI.CatalogSearchPage?
             do {
@@ -836,6 +924,14 @@ final class PlatformMusicAPI {
         }
         if provider == .bodian {
             let (metadata, description, songs) = try await BodianMusicAPI.shared.artistDetail(item.id)
+            try MusicProviderContext.shared.check(ticket)
+            if let metadata { catalog.artists[id] = metadata; persist() }
+            let summary = try Self.decode(ArtistSummary.self, ["id": id, "name": metadata?.name ?? item.name,
+                "picUrl": (metadata?.coverURL ?? item.coverURL)?.absoluteString ?? "", "briefDesc": description])
+            return .init(artist: summary, hotSongs: try tracks(songs))
+        }
+        if provider == .appleMusic {
+            let (metadata, description, songs) = try await AppleMusicAPI.shared.artistDetail(id: item.id, name: item.name)
             try MusicProviderContext.shared.check(ticket)
             if let metadata { catalog.artists[id] = metadata; persist() }
             let summary = try Self.decode(ArtistSummary.self, ["id": id, "name": metadata?.name ?? item.name,
@@ -959,6 +1055,27 @@ final class PlatformMusicAPI {
                 object["level"] = resource?.quality.rawValue
                 result.append(try Self.decode(SongURLData.self, object))
                 continue
+            } else if provider == .appleMusic {
+                // Apple Music's full streams are FairPlay DRM-encrypted; return the official
+                // preview marked with `freeTrialInfo` so `PlaybackSourceResolver` prefers
+                // full-length audio from imported sources or other signed-in platforms first
+                // and falls back to this preview rather than failing silently.
+                let preview = try await AppleMusicAPI.shared.previewURL(for: item)
+                try MusicProviderContext.shared.check(ticket)
+                var object: [String: Any] = [
+                    "id": id,
+                    "time": preview == nil ? Int(item.duration * 1000) : 30_000,
+                    "code": preview == nil ? 404 : 200,
+                    "br": preview == nil ? 0 : 256_000,
+                    "type": "m4a",
+                    "level": AudioQuality.exhigh.rawValue,
+                ]
+                if let preview {
+                    object["url"] = preview
+                    object["freeTrialInfo"] = ["start": 0, "end": 30]
+                }
+                result.append(try Self.decode(SongURLData.self, object))
+                continue
             } else if provider == .qq {
                 guard let mid = item.qqMid else { throw MusicProviderError.missingTrack }
                 let resolved = try await QQMusicAPI.shared.playback(songmid: mid, mediaMid: item.qqMediaMid, quality: quality)
@@ -999,6 +1116,11 @@ final class PlatformMusicAPI {
         case .bodian:
             // Bodian's history has no timestamps; keep its order with times one second apart.
             let songs = try await BodianMusicAPI.shared.recentPlays(limit: limit)
+            try MusicProviderContext.shared.check(ticket)
+            let now = Date()
+            return try songs.enumerated().map { .init(song: try register($0.element), playedAt: now.addingTimeInterval(-Double($0.offset))) }
+        case .appleMusic:
+            let songs = try await AppleMusicAPI.shared.recentPlays(limit: limit)
             try MusicProviderContext.shared.check(ticket)
             let now = Date()
             return try songs.enumerated().map { .init(song: try register($0.element), playedAt: now.addingTimeInterval(-Double($0.offset))) }
@@ -1074,6 +1196,11 @@ final class PlatformMusicAPI {
             try MusicProviderContext.shared.check(ticket)
             return response
         }
+        if provider == .appleMusic {
+            let response = try await AppleMusicAPI.shared.lyric(for: item)
+            try MusicProviderContext.shared.check(ticket)
+            return response
+        }
         if provider == .qq {
             guard let mid = item.qqMid else { throw MusicProviderError.missingTrack }
             let lyrics = try await QQMusicAPI.shared.lyric(songmid: mid)
@@ -1112,6 +1239,10 @@ extension PlatformMusicAPI {
             hasMore = page.hasMore
         } else if provider == .bodian {
             let page = try await BodianMusicAPI.shared.artistAlbums(artist.id, limit: limit, offset: offset)
+            items = page.albums
+            hasMore = page.hasMore
+        } else if provider == .appleMusic {
+            let page = try await AppleMusicAPI.shared.artistAlbums(id: artist.id, name: artist.name, limit: limit, offset: offset)
             items = page.albums
             hasMore = page.hasMore
         } else {
@@ -1164,6 +1295,23 @@ extension PlatformMusicAPI {
                 "publishTime": metadata?.releaseDateMS ?? 0]
             if let artist {
                 let artistID = Self.identifier(provider: .bodian, kind: "artist", value: artist.id)
+                if catalog.artists[artistID] == nil { catalog.artists[artistID] = artist }
+                object["artist"] = ["id": artistID, "name": artist.name, "picUrl": artist.coverURL?.absoluteString ?? ""]
+            }
+            persist()
+            let detail = try Self.decode(AlbumDetail.self, object)
+            return .init(album: detail, songs: try tracks(songs))
+        }
+        if provider == .appleMusic {
+            let (metadata, artist, description, songs) = try await AppleMusicAPI.shared.albumDetail(
+                id: item.id, name: item.name, artistName: item.artistName)
+            try MusicProviderContext.shared.check(ticket)
+            if let metadata { catalog.albums[id] = metadata }
+            var object: [String: Any] = ["id": id, "name": metadata?.name ?? item.name, "size": songs.count,
+                "picUrl": (metadata?.coverURL ?? item.coverURL)?.absoluteString ?? "", "description": description,
+                "publishTime": metadata?.releaseDateMS ?? item.releaseDateMS ?? 0]
+            if let artist {
+                let artistID = Self.identifier(provider: .appleMusic, kind: "artist", value: artist.id)
                 if catalog.artists[artistID] == nil { catalog.artists[artistID] = artist }
                 object["artist"] = ["id": artistID, "name": artist.name, "picUrl": artist.coverURL?.absoluteString ?? ""]
             }
@@ -1234,6 +1382,7 @@ extension PlatformMusicAPI {
         }
         if provider == .kugou { return try await kugouHomeDiscovery(ticket: ticket) }
         if provider == .bodian { return try await bodianHomeDiscovery(ticket: ticket) }
+        if provider == .appleMusic { return try await appleMusicHomeDiscovery(ticket: ticket) }
         guard provider == .qq else { return [:] }
         async let playlists = try? recommendedPlaylists(limit: 30)
         async let songs = try? recommendations()
@@ -1886,3 +2035,126 @@ extension PlatformMusicAPI {
         return result
     }
 }
+
+// MARK: - Apple Music
+
+extension PlatformMusicAPI {
+    func appleMusicHomeDiscovery(ticket: UUID) async throws -> [HomeDiscoverySlot: HomeDiscoveryContent] {
+        let feed = try await AppleMusicAPI.shared.homeFeed()
+        try MusicProviderContext.shared.check(ticket)
+        var content: [HomeDiscoverySlot: HomeDiscoveryContent] = [:]
+        if !feed.playlists.isEmpty {
+            var seen = Set<Int>()
+            content[.playlists] = .playlists(try feed.playlists.map { try playlist($0) }.filter { seen.insert($0.id).inserted })
+        }
+        if !feed.trendingSongs.isEmpty {
+            content[.trending] = .songs(try tracks(feed.trendingSongs))
+        }
+        guard !content.isEmpty else { throw URLError(.cannotLoadFromNetwork) }
+        return content
+    }
+
+    func appleMusicSearch(_ keyword: String, type: NeteaseAPI.SearchType, limit: Int, offset: Int, ticket: UUID) async throws -> NeteaseAPI.SearchResult {
+        let page = try await AppleMusicAPI.shared.search(keyword: keyword, type: type, limit: limit, offset: offset)
+        try MusicProviderContext.shared.check(ticket)
+        let albums = try registerProviderAlbums(page.albums, provider: .appleMusic)
+        let artists = try registerProviderArtists(page.artists, provider: .appleMusic)
+        let playlists = try page.playlists.map { try playlist($0) }
+        let songs = type == .songs ? try tracks(page.songs) : nil
+        let estimatedTotal: (Int) -> Int = { count in page.hasMore ? offset + count + 1 : offset + count }
+        return .init(
+            songs: songs,
+            albums: type == .albums ? albums : nil,
+            artists: type == .artists ? artists : nil,
+            playlists: type == .playlists ? playlists : nil,
+            songCount: type == .songs ? estimatedTotal(page.songs.count) : nil,
+            albumCount: type == .albums ? estimatedTotal(albums.count) : nil,
+            artistCount: type == .artists ? estimatedTotal(artists.count) : nil,
+            playlistCount: type == .playlists ? estimatedTotal(playlists.count) : nil
+        )
+    }
+
+    func appleMusicNewAlbums(limit: Int, offset: Int) async throws -> [AlbumSummary] {
+        let ticket = MusicProviderContext.shared.ticket
+        let items = try await AppleMusicAPI.shared.newAlbums(limit: limit, offset: offset)
+        try MusicProviderContext.shared.check(ticket)
+        return try registerProviderAlbums(items, provider: .appleMusic)
+    }
+
+    func appleMusicLibraryAlbums() async throws -> [AlbumSummary] {
+        guard provider == .appleMusic else { throw MusicProviderError.unsupported }
+        let ticket = MusicProviderContext.shared.ticket
+        let items = try await AppleMusicAPI.shared.libraryAlbums()
+        try MusicProviderContext.shared.check(ticket)
+        return try registerProviderAlbums(items, provider: .appleMusic)
+    }
+
+    func appleMusicLibraryArtists() async throws -> [ArtistSummary] {
+        guard provider == .appleMusic else { throw MusicProviderError.unsupported }
+        let ticket = MusicProviderContext.shared.ticket
+        let items = try await AppleMusicAPI.shared.libraryArtists()
+        try MusicProviderContext.shared.check(ticket)
+        let result = try items.map { item in
+            let id = Self.identifier(provider: .appleMusic, kind: "artist", value: item.id)
+            catalog.artists[id] = item
+            return try Self.decode(ArtistSummary.self, ["id": id, "name": item.name, "picUrl": item.coverURL?.absoluteString ?? "", "followed": true])
+        }
+        persist()
+        return result
+    }
+
+    func createAppleMusicPlaylist(name: String) async throws -> Int {
+        guard provider == .appleMusic else { throw MusicProviderError.unsupported }
+        let ticket = MusicProviderContext.shared.ticket
+        let created = try await AppleMusicAPI.shared.createLibraryPlaylist(name: name)
+        try MusicProviderContext.shared.check(ticket)
+        let summary = try playlist(created, owned: true)
+        SidebarResources.libraryChanged()
+        return summary.id
+    }
+
+    func addAppleMusicPlaylistTracks(id: Int, trackIDs: [Int]) async throws {
+        guard provider == .appleMusic,
+              let item = catalog.playlists[id], item.source == .appleMusic,
+              let ref = item.appleMusic, ref.isLibrary, !ref.isLibrarySongs else {
+            throw MusicProviderError.unsupported
+        }
+        let songs = try trackIDs.map { try song($0) }
+        let ticket = MusicProviderContext.shared.ticket
+        try await AppleMusicAPI.shared.addTracksToLibraryPlaylist(playlistID: ref.playlistID, songs: songs)
+        try MusicProviderContext.shared.check(ticket)
+    }
+
+    func subscribeAppleMusicPlaylist(id: Int, subscribe: Bool) async throws {
+        guard provider == .appleMusic, subscribe,
+              let item = catalog.playlists[id], item.source == .appleMusic,
+              let ref = item.appleMusic else {
+            throw MusicProviderError.unsupported
+        }
+        let catalogID = ref.catalogID ?? ref.playlistID
+        guard !catalogID.isEmpty, !ref.isLibrary, !ref.isLibrarySongs, catalogID != AppleMusicAPI.topSongsChartID else {
+            throw MusicProviderError.unsupported
+        }
+        let ticket = MusicProviderContext.shared.ticket
+        try await AppleMusicAPI.shared.addToLibrary(resourceType: "playlists", catalogID: catalogID)
+        try MusicProviderContext.shared.check(ticket)
+        var updated = item
+        updated.isSubscribed = true
+        catalog.playlists[id] = updated
+        persist()
+        SidebarResources.libraryChanged()
+    }
+
+    func subscribeAppleMusicAlbum(id: Int, subscribe: Bool) async throws {
+        guard provider == .appleMusic, subscribe,
+              let item = catalog.albums[id], item.source == .appleMusic,
+              AppleMusicAPI.isCatalogNumericID(item.id) else {
+            throw MusicProviderError.unsupported
+        }
+        let ticket = MusicProviderContext.shared.ticket
+        try await AppleMusicAPI.shared.addToLibrary(resourceType: "albums", catalogID: item.id)
+        try MusicProviderContext.shared.check(ticket)
+        SidebarResources.libraryChanged()
+    }
+}
+

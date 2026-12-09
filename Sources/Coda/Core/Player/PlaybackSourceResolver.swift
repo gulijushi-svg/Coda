@@ -179,9 +179,11 @@ enum PlaybackSourceResolver {
             return Resolution(url: source.url, unblock: source,
                               attemptedSources: replacement.attemptedSources, failure: failure)
         }
-        // 第三方 with nothing from the scripts: a Qishui preview is still
-        // better than silence, matching the old Qishui fallback.
-        if preference == .thirdParty, isQishui {
+        // 第三方 with nothing from the scripts, or Apple Music with no full-length
+        // cross-platform/script match: an official preview is still better than
+        // silence, matching the Qishui fallback.
+        let isAppleMusic = track.platformSong?.source == .appleMusic
+        if (preference == .thirdParty && isQishui) || isAppleMusic {
             let official: Official
             if let known { official = known } else { official = await Self.official(track) }
             if let url = official.data?.url.flatMap({ track.playbackURL($0) }) {

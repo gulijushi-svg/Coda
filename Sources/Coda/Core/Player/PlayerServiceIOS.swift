@@ -1307,7 +1307,9 @@ final class PlayerService: ObservableObject {
         // lower-tier prefetch must never silently override "always highest".
         // Qishui decrypts a whole file per request, so it is asked only once nothing local plays.
         var official: PlaybackSourceResolver.Official?
-        if settings.alwaysHighestAudioQuality, networkState.connected, track.platformSong?.source != .qishui {
+        let isAppleMusic = track.platformSong?.source == .appleMusic
+        if settings.alwaysHighestAudioQuality, networkState.connected,
+           track.platformSong?.source != .qishui, !isAppleMusic {
             official = await PlaybackSourceResolver.official(track)
             guard generation == resolveGeneration else { return }
         }
@@ -1362,10 +1364,16 @@ final class PlayerService: ObservableObject {
             return
         }
 
-        let answer: PlaybackSourceResolver.Official
-        if let official { answer = official } else { answer = await PlaybackSourceResolver.official(track) }
+        let answer: PlaybackSourceResolver.Official?
+        if isAppleMusic && settings.sourcePreference != .official {
+            answer = nil
+        } else if let official {
+            answer = official
+        } else {
+            answer = await PlaybackSourceResolver.official(track)
+        }
         guard generation == resolveGeneration else { return }
-        if answer.isConnectivityFailure {
+        if answer?.isConnectivityFailure == true {
             // A download covers a request that died on the network. Anything
             // else goes on to the other sources, then the cache.
             if let lease = await acquireOfflineLease(for: track, generation: generation, anyQuality: true) {
@@ -1403,7 +1411,10 @@ final class PlayerService: ObservableObject {
         reportingBitrate = data.flatMap { $0.br > 0 ? $0.br / 1000 : nil }
         if data?.freeTrialInfo != nil {
             isTrial = true
-            ToastCenter.shared.show(String(localized: "VIP 歌曲，当前为试听片段"))
+            let notice = isAppleMusic
+                ? String(localized: "Apple Music 当前为 30 秒试听，登录其他平台或导入第三方音源可播完整版")
+                : String(localized: "VIP 歌曲，当前为试听片段")
+            ToastCenter.shared.show(notice)
         }
         _ = await loadResolvedURL(track, url: url, durationMS: data?.time, generation: generation, resumeAt: resumeAt)
     }
@@ -1413,7 +1424,7 @@ final class PlayerService: ObservableObject {
     /// otherwise what is left: the platform's own stream, or nothing.
     private func openResolvedSource(
         _ track: Track,
-        official: PlaybackSourceResolver.Official,
+        official: PlaybackSourceResolver.Official?,
         generation: Int,
         requiresActivePlayback: Bool = false,
         resumeAt: TimeInterval = 0

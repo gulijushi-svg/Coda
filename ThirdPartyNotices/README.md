@@ -27,7 +27,7 @@
 | [yakult-green-tea/qq-music-api](https://github.com/yakult-green-tea/qq-music-api) | `d27a9b5` | MIT | QQ 音乐登录态收藏传输与歌曲 / 专辑 / 歌单操作 | [QQMusicProtocolReferences.md](QQMusicProtocolReferences.md) |
 | [jixunmoe/qmweb-sign](https://github.com/jixunmoe/qmweb-sign) | `15305a3` | MIT | QQ 音乐网页请求签名与加密 | [QQMusicProtocolReferences.md](QQMusicProtocolReferences.md) |
 | [NeteaseCloudMusicApiEnhanced/api-enhanced](https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced) | `984cc02` | MIT | `NeteasePlaybackLog.swift`（NCBL 听歌记录上报） | [NeteasePlaybackLog.md](NeteasePlaybackLog.md) |
-| [N20xDuli/AM-Light](https://github.com/N20xDuli/AM-Light) | `f1defb4` | MIT | `AppleMusicAuth.swift`、`AppleMusicWebLoginSession.swift`、`AppleMusicLoginView.swift`（Apple Music 网页公开 Developer JWT、Token 清洗与验证流程） | [AM-Light.md](AM-Light.md) |
+| [N20xDuli/AM-Light](https://github.com/N20xDuli/AM-Light) | `f1defb4` | MIT | `AppleMusicAuth.swift`、`AppleMusicAPI.swift`、`AppleMusicWebLoginSession.swift`、`AppleMusicLoginView.swift`（Apple Music 网页鉴权、目录/资料库分页与 TTML 逐字歌词解析） | [AM-Light.md](AM-Light.md) |
 | [lucide-icons/lucide](https://github.com/lucide-icons/lucide) | — | ISC | 播放器、歌词、收藏等按钮图标 | [Lucide.md](Lucide.md) |
 
 ## 3. 依赖包与运行时下载资源

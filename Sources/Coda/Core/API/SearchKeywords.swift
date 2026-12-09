@@ -24,7 +24,8 @@ enum SearchKeywords {
             guard let body = try await NeteaseAPI.searchSuggest(keyword) else { return [] }
             return unique(neteaseNames(body), excluding: keyword, limit: limit)
         case .appleMusic:
-            return []
+            let words = try await AppleMusicAPI.shared.searchSuggestions(keyword: keyword, limit: limit)
+            return unique(words, excluding: keyword, limit: limit)
         }
     }
 

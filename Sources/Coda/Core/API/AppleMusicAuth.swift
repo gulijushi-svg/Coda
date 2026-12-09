@@ -574,10 +574,15 @@ final class AppleMusicAuth {
         request.setValue(Self.webUserAgent, forHTTPHeaderField: "User-Agent")
         if let userToken, !userToken.isEmpty {
             request.setValue(userToken, forHTTPHeaderField: "Media-User-Token")
+            if method != "GET" {
+                request.setValue(userToken, forHTTPHeaderField: "Music-User-Token")
+            }
         }
         if let body {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        } else if method == "POST" {
+            request.setValue("0", forHTTPHeaderField: "Content-Length")
         }
         do {
             let (data, response) = try await session.data(for: request)
