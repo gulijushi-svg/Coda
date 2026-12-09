@@ -56,8 +56,8 @@ final class AppleMusicAPI {
 
     private let auth: AppleMusicAuth
 
-    init(auth: AppleMusicAuth = .shared) {
-        self.auth = auth
+    init(auth: AppleMusicAuth? = nil) {
+        self.auth = auth ?? .shared
     }
 
     var storefront: String { auth.storefront }
