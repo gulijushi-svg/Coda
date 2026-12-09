@@ -331,6 +331,8 @@ final class AggregateHomeModel: ObservableObject {
             slots.append(.card(.init(id: "daily:\(home.id)", provider: provider, artwork: .mix(variant: 0),
                                      headline: String(localized: "每日推荐"), caption: String(localized: "默认推荐"),
                                      detail: String(localized: "根据你的口味，一首接一首"), action: .qishuiScene)))
+        case .appleMusic:
+            break
         }
         return slots
     }

@@ -42,7 +42,7 @@ struct ExploreCategory: Identifiable, Equatable {
                 result.append(.init(title: title, sources: [source]))
             }
         }
-        for provider in providers {
+        for provider in providers where provider.supports(.recommendedPlaylists) {
             add("推荐歌单", provider, provider == .kugou ? .kugou(.recommended) : .recommended)
         }
         if providers.contains(.netease) {

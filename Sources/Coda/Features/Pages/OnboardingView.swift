@@ -94,7 +94,7 @@ struct OnboardingView: View {
                 // Adds the scanned account; signing in flips isLoggedIn, which finishes the guide.
                 PlatformLoginPanel(initialProvider: MusicProvider.allCases[0], addsAccount: true,
                                    isBusy: $isSavingLogin, onDone: onFinish)
-                    .frame(maxWidth: 340)
+                    .frame(maxWidth: 360)
                     .padding(.top, 20)
                     .disabled(manager.isSwitching)
 

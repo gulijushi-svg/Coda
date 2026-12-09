@@ -426,7 +426,7 @@ struct LoginSheet: View {
                 .buttonStyle(.plain).font(Theme.Typography.caption).foregroundStyle(.secondary)
                 .padding(.bottom, Theme.Spacing.section).disabled(isBusy)
         }
-        .frame(width: 340)
+        .frame(width: 360)
         .interactiveDismissDisabled(isBusy)
         .overlay(alignment: .top) {
             if let toast = toasts.current { ToastView(toast: toast).padding(.top, Theme.Spacing.small) }
@@ -450,6 +450,7 @@ struct PlatformLoginPanel: View {
             switcher
             Group {
                 if provider == .netease { NeteaseLoginSheet(addsAccount: addsAccount, isBusy: $isBusy, onDone: onDone) }
+                else if provider == .appleMusic { AppleMusicLoginPanel(addsAccount: addsAccount, isBusy: $isBusy, onDone: onDone) }
                 else { PlatformLoginSheet(provider: provider, addsAccount: addsAccount, isBusy: $isBusy, onDone: onDone) }
             }
             // A fresh view per platform, so leaving one cancels its QR and polling.
@@ -493,6 +494,7 @@ struct PlatformLoginPanel: View {
         case .kugou: return "酷狗"
         case .qishui: return "汽水"
         case .bodian: return "波点"
+        case .appleMusic: return "Apple"
         }
     }
 }

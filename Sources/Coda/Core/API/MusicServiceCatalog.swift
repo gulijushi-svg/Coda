@@ -20,20 +20,21 @@ struct MusicServiceMapping {
     let kugou: String?
     var qishui: String? = nil
     var bodian: String? = nil
+    var appleMusic: String? = nil
     /// Describes a semantic limitation, rather than presenting an approximation
     /// as the platform's original personalized/realtime/full-library endpoint.
     var qqNote = ""
     var kugouNote = ""
 
     func endpoint(for provider: MusicProvider) -> String? {
-        switch provider { case .netease: return netease; case .qq: return qq; case .kugou: return kugou; case .qishui: return qishui; case .bodian: return bodian }
+        switch provider { case .netease: return netease; case .qq: return qq; case .kugou: return kugou; case .qishui: return qishui; case .bodian: return bodian; case .appleMusic: return appleMusic }
     }
 }
 
 enum MusicServiceCatalog {
     static let mappings: [MusicServiceFeature: MusicServiceMapping] = [
-        .login: .init(netease: "qrKey / qrCheck / loginCellphone", qq: "QQMusicAuth.fetchQRCode / poll → QQConnectLogin.LoginServer.QQLogin", kugou: "qrKey / pollQR", qishui: "passport/web/get_qrcode / check_qrconnect", bodian: "ucenter/login/qrCode / qrCodeStatus / users/login"),
-        .profile: .init(netease: "userAccount", qq: "QQMusicAuth session profile", kugou: "KugouMusicAuth session profile", qishui: "luna/pc/me", bodian: "users/login userInfo"),
+        .login: .init(netease: "qrKey / qrCheck / loginCellphone", qq: "QQMusicAuth.fetchQRCode / poll → QQConnectLogin.LoginServer.QQLogin", kugou: "qrKey / pollQR", qishui: "passport/web/get_qrcode / check_qrconnect", bodian: "ucenter/login/qrCode / qrCodeStatus / users/login", appleMusic: "WKWebView music.apple.com / Media-User-Token"),
+        .profile: .init(netease: "userAccount", qq: "QQMusicAuth session profile", kugou: "KugouMusicAuth session profile", qishui: "luna/pc/me", bodian: "users/login userInfo", appleMusic: "amp-api v1/me/account?meta=subscription"),
         .profileStatistics: .init(netease: "userDetail / playRecords", qq: nil, kugou: nil),
         .playRanking: .init(netease: "playRecords", qq: "ListenReportSvr.GetRank", kugou: "listeningRanking / v2/get_list"),
         .accountSync: .init(netease: "SyncService", qq: nil, kugou: nil),
@@ -118,9 +119,11 @@ extension MusicProvider {
         case .qishui: return [.scenes, .discovery(.radios)]
         case .bodian: return [.discovery(.encounterSongs), .discovery(.similarSongs), .discovery(.personalPlaylists),
                               .discovery(.treasurePlaylists), .discovery(.themePlaylists)]
+        case .appleMusic: return []
         }
     }
     var homeDiscoverySlots: [HomeDiscoverySlot] {
+        if self == .appleMusic { return [] }
         if self == .qishui { return [.radios] }
         if self == .bodian { return [.personalPlaylists, .encounterSongs, .treasurePlaylists, .similarSongs, .themePlaylists] }
         if self == .qq { return [.playlists, .trending, .newSongs, .radios] }

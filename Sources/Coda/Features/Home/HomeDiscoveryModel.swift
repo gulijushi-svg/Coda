@@ -56,6 +56,10 @@ final class HomeDiscoveryModel: ObservableObject {
             if request == token { request = nil; isLoading = false; loadingSlots = [] }
         }
         let slots = availableSlots()
+        guard !slots.isEmpty else {
+            fetchedAt = now
+            return
+        }
         let server = (try? await fetchHome(force)) ?? [:]
         guard !Task.isCancelled, request == token, binding == MusicProviderContext.shared.authenticationKey else { return }
         // Make server modules visible before any slower fallback completes.

@@ -38,6 +38,7 @@ enum ProviderSongSource: String, Codable, Sendable {
     case kugou
     case qishui
     case bodian
+    case appleMusic
 
     /// 兼容旧版本地收藏：未知或已下线来源统一回退为网易云
     init(from decoder: Decoder) throws {
@@ -89,6 +90,7 @@ struct ProviderSong: Identifiable, Hashable, Codable, Sendable {
         case .qq: return "qq-\(qqMid ?? String(id))"
         case .qishui: return "qishui-\(qishui?.trackID ?? String(id))"
         case .bodian: return "bodian-\(bodian?.musicID ?? String(id))"
+        case .appleMusic: return "appleMusic-\(id)"
         case .kugou: return "kugou-\(id)"
         case .netease: return "netease-\(id)"
         }

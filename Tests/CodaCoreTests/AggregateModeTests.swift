@@ -36,7 +36,7 @@ import Testing
 
     @Test func savedOrderKeepsEveryPlatformOnce() {
         #expect(AggregateMode.normalized(["qq", "bodian", "qq", "unknown"])
-                == [.qq, .bodian, .netease, .kugou, .qishui])
+                == [.qq, .bodian, .netease, .kugou, .qishui, .appleMusic])
         #expect(AggregateMode.normalized([]) == MusicProvider.allCases)
     }
 

@@ -254,12 +254,14 @@ final class PlatformMusicAPI {
         return try Self.decode(PlaylistSummary.self, object)
     }
     func recommendedPlaylists(limit: Int = 30) async throws -> [PlaylistSummary] {
+        guard provider.supports(.recommendedPlaylists) else { throw MusicProviderError.unsupported }
         let ticket = MusicProviderContext.shared.ticket
         let items: [ProviderPlaylist]
         if provider == .qishui { items = try await QishuiMusicAPI.shared.recommendedPlaylists(limit: limit) }
         else if provider == .bodian { items = try await BodianMusicAPI.shared.recommendedPlaylists(limit: limit) }
         else if provider == .qq { items = try await qqRecommendedPlaylists(limit: limit) }
-        else { items = try await KugouMusicAPI.shared.recommendPlaylists(limit: limit) }
+        else if provider == .kugou { items = try await KugouMusicAPI.shared.recommendPlaylists(limit: limit) }
+        else { throw MusicProviderError.unsupported }
         try MusicProviderContext.shared.check(ticket)
         return try items.map { try playlist($0) }
     }
@@ -291,8 +293,10 @@ final class PlatformMusicAPI {
             items = charts.map(\.playlist)
         } else if provider == .qq {
             items = try await QQMusicAPI.shared.topLists().map { .init(id: $0.id, name: $0.name, coverURL: $0.coverURL, source: .qq) }
-        } else {
+        } else if provider == .kugou {
             items = try await KugouMusicAPI.shared.topLists().map { .init(id: $0.id, name: $0.name, coverURL: $0.coverURL, source: .kugou) }
+        } else {
+            throw MusicProviderError.unsupported
         }
         await prepareCatalog()
         try MusicProviderContext.shared.check(ticket)
@@ -302,6 +306,7 @@ final class PlatformMusicAPI {
         }
     }
     func userPlaylists() async throws -> [PlaylistSummary] {
+        guard provider.supports(.userPlaylists) else { throw MusicProviderError.unsupported }
         let ticket = MusicProviderContext.shared.ticket
         var items: [ProviderPlaylist]
         if provider == .qishui {
@@ -320,8 +325,12 @@ final class PlatformMusicAPI {
             }
         } else if provider == .bodian {
             items = try await BodianMusicAPI.shared.userPlaylists()
+        } else if provider == .qq {
+            items = try await QQMusicAPI.shared.userPlaylists(uin: QQMusicAuth.shared.playlistUin)
+        } else if provider == .kugou {
+            items = try await KugouMusicAPI.shared.userPlaylists()
         } else {
-            items = try await (provider == .qq ? QQMusicAPI.shared.userPlaylists(uin: QQMusicAuth.shared.playlistUin) : KugouMusicAPI.shared.userPlaylists())
+            throw MusicProviderError.unsupported
         }
         try MusicProviderContext.shared.check(ticket)
         if provider == .qq || provider == .kugou {
@@ -378,6 +387,7 @@ final class PlatformMusicAPI {
         return ["我喜欢", "我的喜欢", "我喜欢的音乐", "喜欢的音乐"].contains(item.name)
     }
     func playlistDetail(id: Int) async throws -> NeteaseAPI.PlaylistDetailResponse {
+        guard provider.supports(.playlistDetail) else { throw MusicProviderError.unsupported }
         let ticket = MusicProviderContext.shared.ticket
         await prepareCatalog()
         try MusicProviderContext.shared.check(ticket)
@@ -727,6 +737,14 @@ final class PlatformMusicAPI {
         try MusicProviderContext.shared.check(ticket)
     }
     func search(_ keyword: String, type: NeteaseAPI.SearchType, limit: Int, offset: Int) async throws -> NeteaseAPI.SearchResult {
+        let feature: MusicServiceFeature
+        switch type {
+        case .songs: feature = .searchSongs
+        case .artists: feature = .searchArtists
+        case .albums: feature = .searchAlbums
+        case .playlists: feature = .searchPlaylists
+        }
+        guard provider.supports(feature) else { throw MusicProviderError.unsupported }
         let ticket = MusicProviderContext.shared.ticket
         if provider == .qishui {
             let page = try await QishuiMusicAPI.shared.search(keyword: keyword, type: type, limit: limit, offset: offset)
@@ -905,6 +923,7 @@ final class PlatformMusicAPI {
     }
 
     func songURLs(ids: [Int], level: String) async throws -> [SongURLData] {
+        guard provider.supports(.playback) else { throw MusicProviderError.unsupported }
         let ticket = MusicProviderContext.shared.ticket
         var result: [SongURLData] = []
         let quality = ProviderAudioQuality(rawValue: level) ?? .hires
@@ -1040,6 +1059,7 @@ final class PlatformMusicAPI {
     }
 
     func lyric(id: Int) async throws -> LyricResponse {
+        guard provider.supports(.lyrics) else { throw MusicProviderError.unsupported }
         let ticket = MusicProviderContext.shared.ticket
         let item = try song(id)
         if provider == .qishui {
@@ -1164,6 +1184,7 @@ extension PlatformMusicAPI {
         return .init(album: detail, songs: try tracks(songs))
     }
     func comments(id: Int, sort: SongCommentSort, offset: Int, limit: Int) async throws -> SongCommentsPage {
+        guard provider.supports(.comments) else { throw MusicProviderError.unsupported }
         let ticket = MusicProviderContext.shared.ticket
         let item = try song(id)
         if provider == .qishui {
@@ -1213,6 +1234,7 @@ extension PlatformMusicAPI {
         }
         if provider == .kugou { return try await kugouHomeDiscovery(ticket: ticket) }
         if provider == .bodian { return try await bodianHomeDiscovery(ticket: ticket) }
+        guard provider == .qq else { return [:] }
         async let playlists = try? recommendedPlaylists(limit: 30)
         async let songs = try? recommendations()
         async let radios = try? qqHomeRadios()
@@ -1478,7 +1500,7 @@ extension PlatformMusicAPI {
         case .qishui: return try await renameQishuiPlaylist(id: id, name: name)
         case .kugou: return try await renameKugouPlaylist(id: id, name: name)
         case .bodian: return try await renameBodianPlaylist(id: id, name: name)
-        case .netease: throw MusicProviderError.unsupported
+        case .netease, .appleMusic: throw MusicProviderError.unsupported
         }
     }
 

@@ -98,6 +98,16 @@ struct PlatformGlyph: Shape {
             glyph.line(9.5, 13.25)
             glyph.curve(9.5, 12.75, 9.9, 12.5, 10.3, 12.75)
             glyph.closeSubpath()
+        case .appleMusic:
+            glyph.move(9.0, 5.8)
+            glyph.line(19.2, 3.4)
+            glyph.line(19.2, 6.2)
+            glyph.line(9.0, 8.6)
+            glyph.closeSubpath()
+            glyph.addRect(CGRect(x: 9.0, y: 6.4, width: 2.0, height: 11.8))
+            glyph.addRect(CGRect(x: 17.2, y: 4.2, width: 2.0, height: 12.2))
+            glyph.addEllipse(in: CGRect(x: 5.0, y: 16.0, width: 6.0, height: 4.4))
+            glyph.addEllipse(in: CGRect(x: 13.2, y: 14.2, width: 6.0, height: 4.4))
         }
         return glyph
     }

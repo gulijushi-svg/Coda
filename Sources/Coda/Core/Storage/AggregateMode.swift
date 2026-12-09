@@ -205,6 +205,7 @@ final class AggregateMode: ObservableObject {
     private func load(_ provider: MusicProvider, force: Bool) async {
         guard let userID = userID(of: provider) else { return }
         if libraries[provider]?.userID != userID { libraries[provider] = Library(userID: userID) }
+        guard provider.supports(.userPlaylists) else { return }
         let gate = gates[provider] ?? PanelRefreshGate()
         gates[provider] = gate
         guard let ticket = gate.begin(key: "\(userID):\(MusicProviderContext.shared.ticket)", lifetime: 300, force: force) else { return }

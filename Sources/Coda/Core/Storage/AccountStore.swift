@@ -29,6 +29,7 @@ final class AccountStore: ObservableObject {
         case .qishui: return QishuiMusicAPI.shared.isLoggedIn
         case .bodian: return BodianMusicAPI.shared.isLoggedIn
         case .kugou: return KugouMusicAuth.shared.isLoggedIn
+        case .appleMusic: return AppleMusicAuth.shared.isLoggedIn
         }
     }
     var authenticatedAccountID: Int? {
@@ -43,6 +44,7 @@ final class AccountStore: ObservableObject {
         case .qishui: return QishuiMusicAPI.shared.userID
         case .bodian: return BodianMusicAPI.shared.userID
         case .kugou: return KugouMusicAuth.shared.userId
+        case .appleMusic: return AppleMusicAuth.shared.userID
         }
     }
     var offlineScope: String? {
@@ -342,6 +344,7 @@ final class AccountStore: ObservableObject {
         if provider != .netease {
             if provider == .qishui { try QishuiMusicAPI.shared.logout() }
             else if provider == .bodian { try BodianMusicAPI.shared.logout() }
+            else if provider == .appleMusic { try AppleMusicAuth.shared.logout() }
             else if provider == .qq { QQMusicAuth.shared.logout() } else { KugouMusicAuth.shared.logout() }
             MusicProviderContext.shared.activate(provider)
             await changeProvider(provider)
@@ -426,6 +429,7 @@ final class AccountStore: ObservableObject {
         switch provider {
         case .qishui: (userID, nickname, avatar) = (QishuiMusicAPI.shared.userID, QishuiMusicAPI.shared.nickname, QishuiMusicAPI.shared.credentials["avatar"])
         case .bodian: (userID, nickname, avatar) = (BodianMusicAPI.shared.userID, BodianMusicAPI.shared.nickname, BodianMusicAPI.shared.avatarURL)
+        case .appleMusic: (userID, nickname, avatar) = (AppleMusicAuth.shared.userID, AppleMusicAuth.shared.nickname, AppleMusicAuth.shared.avatarURL)
         case .qq: (userID, nickname, avatar) = (QQMusicAuth.shared.uin, QQMusicAuth.shared.nickname, QQMusicAuth.shared.exportedCredentials["logo"])
         case .kugou, .netease: (userID, nickname, avatar) = (KugouMusicAuth.shared.userId, KugouMusicAuth.shared.nickname, KugouMusicAuth.shared.avatarURL?.absoluteString)
         }
@@ -438,6 +442,10 @@ final class AccountStore: ObservableObject {
 
     private func refreshPlatformLibrary(force: Bool) async {
         guard isLoggedIn else { return }
+        guard provider.supports(.userPlaylists) else {
+            userPlaylists = []; likedTrackIDs = []; sublistsError = nil
+            return
+        }
         let mutation = mutationRevision
         let ticket = MusicProviderContext.shared.ticket
         guard let refresh = libraryRefresh.begin(key: "\(ticket)", lifetime: 300, force: force) else { return }
