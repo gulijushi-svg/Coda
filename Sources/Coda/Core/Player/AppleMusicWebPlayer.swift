@@ -66,6 +66,10 @@ struct AppleMusicWebSnapshot: Equatable, Sendable {
     let volume: Double
     let itemID: String?
     let error: String?
+    var urlPath: String? = nil
+    var hasToken: Bool = false
+    var isPreviewItem: Bool = false
+    var drmSupported: Bool? = nil
 
     var effectiveDuration: TimeInterval {
         if playbackDuration.isFinite && playbackDuration > 0 { return playbackDuration }
@@ -249,6 +253,7 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
         let isPreview: Bool
         let storefront: String?
         let playedID: String
+        var previewDiagnostic: String? = nil
     }
 
     struct StateUpdate: Equatable, Sendable {
@@ -257,6 +262,7 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
         let duration: TimeInterval
         let isPreview: Bool
         let authorized: Bool
+        var previewDiagnostic: String? = nil
     }
 
     private enum ReadyStatus {
@@ -265,6 +271,18 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
     }
 
     private static let messageHandlerName = "codaAppleMusicPlayer"
+    private static let hiddenFrame = CGRect(x: 0, y: 0, width: 1024, height: 768)
+
+    /// Shared `WKUserScript` that keeps `navigator.mediaSession.setActionHandler` from
+    /// hijacking Coda's native `MPRemoteCommandCenter` targets. Installed on both the
+    /// interactive login `WKWebView` (so adopted WebViews already have it) and fresh WebViews.
+    nonisolated static func mediaSessionGuardUserScript() -> WKUserScript {
+        WKUserScript(
+            source: Self.mediaSessionGuardScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+    }
 
     // Callbacks wired by PlayerService / PlayerServiceIOS for the active Apple Music track.
     var onStateChanged: ((StateUpdate) -> Void)?
@@ -316,6 +334,77 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
     }
 
     // MARK: - Public playback API
+
+    /// Adopts the live, already-authorized `WKWebView` directly from `AppleMusicWebLoginSession`
+    /// right after interactive Apple ID sign-in succeeds, preserving the full in-memory MusicKit JS
+    /// session, cookies, and FairPlay EME state with zero cold-start teardown.
+    func adoptAuthenticatedWebView(_ adoptedWebView: WKWebView, token: String, storefront: String) {
+        tearDownWebView()
+
+        let normalizedToken = AppleMusicAuth.normalizeUserToken(token)
+        let normalizedSF = AppleMusicAuth.normalizeStorefront(storefront) ?? "cn"
+
+        adoptedWebView.configuration.userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName)
+        let proxy = WeakScriptMessageProxy(target: self)
+        adoptedWebView.configuration.userContentController.add(proxy, name: Self.messageHandlerName)
+        self.messageProxy = proxy
+
+        adoptedWebView.navigationDelegate = self
+        adoptedWebView.uiDelegate = nil
+        configureHiddenPresentation(for: adoptedWebView)
+        self.webView = adoptedWebView
+        self.loadedToken = normalizedToken
+        self.loadedStorefront = normalizedSF
+
+        let pageSF = AppleMusicWebLoginSession.storefrontFromURL(adoptedWebView.url)
+        if pageSF == nil || pageSF == normalizedSF {
+            self.isEngineLoaded = true
+            Task { @MainActor [weak self] in
+                guard let self, self.webView === adoptedWebView else { return }
+                await self.installBridgeIfNeeded()
+            }
+        } else {
+            // The user signed in via one storefront URL (e.g. /cn/home) using an Apple ID
+            // whose real storefront is different (e.g. us/jp): navigate the adopted WebView
+            // to the verified storefront while keeping its live cookies & session intact.
+            self.isEngineLoaded = false
+            let task = Task<ReadyStatus, Error> { @MainActor [weak self] in
+                guard let self, self.webView === adoptedWebView else {
+                    throw AppleMusicWebPlayerError.cancelled
+                }
+                guard let url = Self.playerURL(storefront: normalizedSF) else {
+                    throw AppleMusicWebPlayerError.engineUnavailable("无效的 Apple Music 地址")
+                }
+                try await self.loadPage(url, in: adoptedWebView)
+                guard let snap = await self.waitForMusicKitReady(timeoutSeconds: 18), snap.ready else {
+                    throw AppleMusicWebPlayerError.engineUnavailable("MusicKit JS 加载超时，请检查网络连接")
+                }
+                var current = snap
+                if !current.authorized {
+                    for _ in 0..<12 {
+                        try await Task.sleep(for: .milliseconds(250))
+                        try Task.checkCancellation()
+                        if let refreshed = await self.pollSnapshot(), refreshed.ready {
+                            current = refreshed
+                            if refreshed.authorized { break }
+                        }
+                    }
+                }
+                self.loadedStorefront = normalizedSF
+                self.loadedToken = normalizedToken
+                self.isEngineLoaded = true
+                await self.installBridgeIfNeeded()
+                return current.authorized ? .authorized(storefront: current.storefront) : .notAuthorized
+            }
+            self.readyTask = task
+            Task { @MainActor [weak self] in
+                _ = try? await task.value
+                if let self, self.readyTask == task {
+                    self.readyTask = nil
+                }
+            }
+        }
+    }
 
     /// Pre-warms the hidden `music.apple.com` engine when the user is signed in to Apple Music,
     /// reducing first-track startup latency without producing any audio.
@@ -382,10 +471,12 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
         }
 
         var candidates = Self.candidatePlaybackIDs(for: ref, resolvedCatalogID: resolvedCatalogID)
+        var usedStorefrontSearch = false
         if candidates.isEmpty, let fallbackID = await Self.searchStorefrontCatalogID(for: track) {
             try Task.checkCancellation()
             guard playbackEpoch == myEpoch else { throw AppleMusicWebPlayerError.cancelled }
             candidates.append(fallbackID)
+            usedStorefrontSearch = true
         }
         guard !candidates.isEmpty else {
             throw AppleMusicWebPlayerError.trackUnavailable("缺少 Apple Music 曲目 ID")
@@ -417,8 +508,10 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
         // Storefront mismatch fallback: if the track's original ID came from another region
         // and failed to queue, search the user's own storefront once by title + artist.
         if succeededID == nil,
+           !usedStorefrontSearch,
            let remappedID = await Self.searchStorefrontCatalogID(for: track),
            !candidates.contains(remappedID) {
+            usedStorefrontSearch = true
             try Task.checkCancellation()
             guard playbackEpoch == myEpoch else { throw AppleMusicWebPlayerError.cancelled }
             let result = try await invokePlayScript(targetID: remappedID, resumeAt: resumeAt, volume: desiredVolume)
@@ -434,33 +527,94 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
             }
         }
 
-        guard let playedID = succeededID else {
+        guard var playedID = succeededID else {
             throw AppleMusicWebPlayerError.trackUnavailable(lastErrorText)
         }
 
-        activeTrackID = playedID
+        var latest = try await waitForPlaybackSettle(initial: initialSnapshot, epoch: myEpoch)
 
-        // Give MusicKit JS a brief settle window so `currentPlaybackDuration` and `playbackState`
-        // reflect the real HLS/FairPlay stream (typically 150–600ms, capped at 1.8s).
-        var latest = initialSnapshot
-        for _ in 0..<12 {
-            if let snap = latest, snap.playbackDuration > 0, (snap.state == .playing || snap.position > 0.02) {
-                break
+        // Self-recovery when MusicKit JS returned a 30s preview instead of full playback:
+        // 1. If the loaded page storefront mismatches the account's real storefront (or auth dropped),
+        //    reload the WebView at the account storefront and retry once.
+        if let snap = latest {
+            let expectedDur = max(track.duration, snap.metadataDuration)
+            let previewDetected = Self.isLikelyPreviewOnly(
+                authorized: snap.authorized,
+                playbackDuration: snap.playbackDuration,
+                expectedDuration: expectedDur,
+                isPreviewItem: snap.isPreviewItem
+            )
+            if previewDetected {
+                let pageSF = Self.storefrontFromPath(snap.urlPath)
+                    ?? AppleMusicWebLoginSession.storefrontFromURL(webView?.url)
+                let targetSF = snap.storefront ?? accountSF
+                if (!snap.authorized || (pageSF != nil && pageSF != targetSF)),
+                   let wv = webView,
+                   let targetURL = Self.playerURL(storefront: targetSF) {
+                    isEngineLoaded = false
+                    try await loadPage(targetURL, in: wv)
+                    if let readySnap = await waitForMusicKitReady(timeoutSeconds: 15), readySnap.ready {
+                        var current = readySnap
+                        if !current.authorized {
+                            for _ in 0..<10 {
+                                try await Task.sleep(for: .milliseconds(250))
+                                try Task.checkCancellation()
+                                guard playbackEpoch == myEpoch else { throw AppleMusicWebPlayerError.cancelled }
+                                if let refreshed = await pollSnapshot(), refreshed.ready, refreshed.authorized {
+                                    current = refreshed
+                                    break
+                                }
+                            }
+                        }
+                        loadedStorefront = targetSF
+                        isEngineLoaded = true
+                        await installBridgeIfNeeded()
+                        if current.authorized {
+                            let retried = try await invokePlayScript(targetID: playedID, resumeAt: resumeAt, volume: desiredVolume)
+                            try Task.checkCancellation()
+                            guard playbackEpoch == myEpoch else { throw AppleMusicWebPlayerError.cancelled }
+                            if retried.ok {
+                                latest = try await waitForPlaybackSettle(initial: retried.snapshot, epoch: myEpoch)
+                            }
+                        }
+                    }
+                }
             }
-            try await Task.sleep(for: .milliseconds(150))
-            try Task.checkCancellation()
-            guard playbackEpoch == myEpoch else { throw AppleMusicWebPlayerError.cancelled }
-            if let polled = await pollSnapshot() {
-                latest = polled
+        }
+
+        // 2. If still playing a 30s preview and the catalog ID may belong to another region,
+        //    search the account's storefront once and retry with the local catalog ID.
+        if let snap = latest, !usedStorefrontSearch {
+            let expectedDur = max(track.duration, snap.metadataDuration)
+            let stillPreview = Self.isLikelyPreviewOnly(
+                authorized: snap.authorized,
+                playbackDuration: snap.playbackDuration,
+                expectedDuration: expectedDur,
+                isPreviewItem: snap.isPreviewItem
+            )
+            if stillPreview,
+               let remappedID = await Self.searchStorefrontCatalogID(for: track),
+               remappedID != playedID {
+                try Task.checkCancellation()
+                guard playbackEpoch == myEpoch else { throw AppleMusicWebPlayerError.cancelled }
+                let retried = try await invokePlayScript(targetID: remappedID, resumeAt: resumeAt, volume: desiredVolume)
+                try Task.checkCancellation()
+                guard playbackEpoch == myEpoch else { throw AppleMusicWebPlayerError.cancelled }
+                if retried.ok {
+                    playedID = remappedID
+                    latest = try await waitForPlaybackSettle(initial: retried.snapshot, epoch: myEpoch)
+                }
             }
         }
 
         guard playbackEpoch == myEpoch else { throw AppleMusicWebPlayerError.cancelled }
+        activeTrackID = playedID
 
         let now = Self.monotonicNow()
         let effectiveDuration: TimeInterval
         let isPreview: Bool
         let resolvedStorefront: String?
+        let previewDiagnostic: String?
 
         if let latest {
             let expectedDur = max(track.duration, latest.metadataDuration)
@@ -468,8 +622,12 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
             isPreview = Self.isLikelyPreviewOnly(
                 authorized: latest.authorized,
                 playbackDuration: latest.playbackDuration,
-                expectedDuration: expectedDur
+                expectedDuration: expectedDur,
+                isPreviewItem: latest.isPreviewItem
             )
+            previewDiagnostic = isPreview
+                ? Self.previewDiagnosticMessage(snapshot: latest, expectedDuration: expectedDur, accountStorefront: accountSF)
+                : nil
             resolvedStorefront = latest.storefront ?? loadedStorefront
             lastPlaybackState = latest.state
             if latest.state == .playing || latest.position > 0.25 {
@@ -479,6 +637,7 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
         } else {
             effectiveDuration = track.duration
             isPreview = false
+            previewDiagnostic = nil
             resolvedStorefront = loadedStorefront
             lastPlaybackState = .playing
             clock.setPlaying(true, now: now)
@@ -492,8 +651,27 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
             duration: effectiveDuration,
             isPreview: isPreview,
             storefront: resolvedStorefront,
-            playedID: playedID
+            playedID: playedID,
+            previewDiagnostic: previewDiagnostic
         )
+    }
+
+    private func waitForPlaybackSettle(initial: AppleMusicWebSnapshot?, epoch myEpoch: UInt64) async throws -> AppleMusicWebSnapshot? {
+        // Give MusicKit JS a brief settle window so `currentPlaybackDuration` and `playbackState`
+        // reflect the real HLS/FairPlay stream (typically 200–800ms, capped at 3.0s).
+        var latest = initial
+        for _ in 0..<20 {
+            if let snap = latest, snap.playbackDuration > 0, (snap.state == .playing || snap.position > 0.02) {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(150))
+            try Task.checkCancellation()
+            guard playbackEpoch == myEpoch else { throw AppleMusicWebPlayerError.cancelled }
+            if let polled = await pollSnapshot() {
+                latest = polled
+            }
+        }
+        return latest
     }
 
     func pause() {
@@ -781,24 +959,13 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
 
         // Keep `navigator.mediaSession.setActionHandler` from overriding Coda's native
         // `MPRemoteCommandCenter` targets without altering MusicKit JS audio playback.
-        let mediaSessionScript = WKUserScript(
-            source: Self.mediaSessionGuardScript,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true
-        )
-        configuration.userContentController.addUserScript(mediaSessionScript)
+        configuration.userContentController.addUserScript(Self.mediaSessionGuardUserScript())
 
         let proxy = WeakScriptMessageProxy(target: self)
         configuration.userContentController.add(proxy, name: Self.messageHandlerName)
         self.messageProxy = proxy
 
-        #if os(macOS)
-        let frame = CGRect(x: 0, y: 0, width: 320, height: 240)
-        #else
-        let frame = CGRect(x: 0, y: 0, width: 1, height: 1)
-        #endif
-
-        let wv = WKWebView(frame: frame, configuration: configuration)
+        let wv = WKWebView(frame: Self.hiddenFrame, configuration: configuration)
         wv.navigationDelegate = self
         #if DEBUG
         if #available(macOS 13.3, iOS 16.4, *) {
@@ -806,9 +973,16 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
         }
         #endif
 
+        configureHiddenPresentation(for: wv)
+        self.webView = wv
+        return wv
+    }
+
+    private func configureHiddenPresentation(for wv: WKWebView) {
         #if os(macOS)
+        wv.frame = Self.hiddenFrame
         let window = NonActivatingHiddenWindow(
-            contentRect: NSRect(x: -10_000, y: -10_000, width: 320, height: 240),
+            contentRect: NSRect(x: -10_000, y: -10_000, width: Self.hiddenFrame.width, height: Self.hiddenFrame.height),
             styleMask: .borderless,
             backing: .buffered,
             defer: false
@@ -832,11 +1006,9 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
         wv.isAccessibilityElement = false
         wv.accessibilityElementsHidden = true
         wv.scrollView.isScrollEnabled = false
+        wv.frame = Self.hiddenFrame
         attachToWindowIfNeeded(wv)
         #endif
-
-        self.webView = wv
-        return wv
     }
 
     #if os(iOS)
@@ -849,7 +1021,7 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
         let hostWindow = activeScene?.windows.first(where: \.isKeyWindow)
             ?? activeScene?.windows.first
         guard let hostWindow else { return }
-        webView.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+        webView.frame = Self.hiddenFrame
         hostWindow.insertSubview(webView, at: 0)
     }
     #endif
@@ -1025,8 +1197,12 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
         let isPreview = didReportPreview || Self.isLikelyPreviewOnly(
             authorized: snapshot.authorized,
             playbackDuration: snapshot.playbackDuration,
-            expectedDuration: expectedDur
+            expectedDuration: expectedDur,
+            isPreviewItem: snapshot.isPreviewItem
         )
+        let diagnostic = isPreview && !didReportPreview
+            ? Self.previewDiagnosticMessage(snapshot: snapshot, expectedDuration: expectedDur, accountStorefront: AppleMusicAuth.shared.storefront)
+            : nil
         didReportPreview = isPreview
 
         let pos = clock.currentPosition(now: now)
@@ -1035,7 +1211,8 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
             position: pos,
             duration: effectiveDuration,
             isPreview: isPreview,
-            authorized: snapshot.authorized
+            authorized: snapshot.authorized,
+            previewDiagnostic: diagnostic
         ))
 
         if !didReportEnded, Self.didReachTrackEnd(
@@ -1147,6 +1324,12 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
         return URL(string: "\(AppleMusicAuth.webOrigin)/\(sf)/search")
     }
 
+    nonisolated static func storefrontFromPath(_ path: String?) -> String? {
+        guard let path else { return nil }
+        let first = path.split(separator: "/").first.map(String.init)
+        return AppleMusicAuth.normalizeStorefront(first)
+    }
+
     nonisolated static func candidatePlaybackIDs(for ref: AppleMusicTrackReference?,
                                                  resolvedCatalogID: String? = nil) -> [String] {
         let raw: [String?] = [
@@ -1168,13 +1351,36 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
 
     nonisolated static func isLikelyPreviewOnly(authorized: Bool,
                                                 playbackDuration: TimeInterval,
-                                                expectedDuration: TimeInterval) -> Bool {
+                                                expectedDuration: TimeInterval,
+                                                isPreviewItem: Bool = false) -> Bool {
         if !authorized { return true }
+        if isPreviewItem { return true }
         guard playbackDuration.isFinite, playbackDuration > 0 else { return false }
         if expectedDuration.isFinite, expectedDuration >= 45, playbackDuration <= 32.5 {
             return true
         }
         return false
+    }
+
+    nonisolated static func previewDiagnosticMessage(snapshot: AppleMusicWebSnapshot,
+                                                     expectedDuration: TimeInterval,
+                                                     accountStorefront: String?) -> String {
+        let sf = (snapshot.storefront ?? AppleMusicAuth.normalizeStorefront(accountStorefront) ?? "unknown").uppercased()
+        let pageSF = storefrontFromPath(snapshot.urlPath)?.uppercased()
+        let drmText = snapshot.drmSupported.map { $0 ? "on" : "off" } ?? "unknown"
+        let playSecs = snapshot.playbackDuration.isFinite ? Int(snapshot.playbackDuration.rounded()) : 0
+        let expSecs = expectedDuration.isFinite ? Int(expectedDuration.rounded()) : 0
+
+        if !snapshot.authorized {
+            return "Apple Music 网页会话未授权，请在设置中重新登录 Apple Music（auth=false, token=\(snapshot.hasToken), sf=\(sf)）"
+        }
+        if snapshot.drmSupported == false {
+            return "当前 WebView 未启用 FairPlay DRM，仅可试听 30 秒（drm=off, sf=\(sf)）"
+        }
+        if let pageSF, pageSF != sf {
+            return "Apple Music 地区不匹配（账号 \(sf) / 页面 \(pageSF)），当前仅可试听 30 秒"
+        }
+        return "Apple Music 当前仅可试听 30 秒（请确认订阅有效或该曲目在 \(sf) 区有版权；auth=true, drm=\(drmText), dur=\(playSecs)s/\(expSecs)s）"
     }
 
     nonisolated static func didReachTrackEnd(state: AppleMusicWebPlaybackState,
@@ -1224,6 +1430,10 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
         let vol = min(max(0, (json["vol"] as? NSNumber)?.doubleValue ?? 1.0), 1.0)
         let itemID = (json["itemId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let error = (json["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let urlPath = (json["urlPath"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasToken = (json["hasToken"] as? Bool) ?? false
+        let isPreviewItem = (json["isPreviewItem"] as? Bool) ?? false
+        let drmSupported = json["drmSupported"] as? Bool
 
         return AppleMusicWebSnapshot(
             ready: ready,
@@ -1235,7 +1445,11 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
             metadataDuration: metaDur.isFinite ? metaDur : 0,
             volume: vol.isFinite ? vol : 1.0,
             itemID: itemID.flatMap { $0.isEmpty ? nil : $0 },
-            error: error.flatMap { $0.isEmpty ? nil : $0 }
+            error: error.flatMap { $0.isEmpty ? nil : $0 },
+            urlPath: urlPath.flatMap { $0.isEmpty ? nil : $0 },
+            hasToken: hasToken,
+            isPreviewItem: isPreviewItem,
+            drmSupported: drmSupported
         )
     }
 
@@ -1261,6 +1475,9 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
         const metaDur = Number(attrs.durationInMillis || 0) / 1000;
         const stateNum = Number(mk.playbackState || 0);
         const PS = (window.MusicKit && window.MusicKit.PlaybackStates) || {};
+        const hasToken = !!(mk.musicUserToken && String(mk.musicUserToken).trim().length >= 40);
+        const isPreviewItem = !!(item && (item.isPreview === true || attrs.isPreview === true || (attrs.playParams && attrs.playParams.isPreview === true)));
+        const drmSupported = (typeof window.WebKitMediaKeys === 'function') || !!(navigator && typeof navigator.requestMediaKeySystemAccess === 'function');
         return JSON.stringify({
             ready: true,
             authorized: !!mk.isAuthorized,
@@ -1271,7 +1488,11 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
             playbackDur: isFinite(playDur) ? playDur : 0,
             metaDur: isFinite(metaDur) ? metaDur : 0,
             vol: typeof mk.volume === 'number' ? mk.volume : 1.0,
-            itemId: item ? String(item.id || (attrs.playParams && attrs.playParams.catalogId) || '') : ''
+            itemId: item ? String(item.id || (attrs.playParams && attrs.playParams.catalogId) || '') : '',
+            urlPath: window.location ? String(window.location.pathname || '') : '',
+            hasToken: hasToken,
+            isPreviewItem: isPreviewItem,
+            drmSupported: drmSupported
         });
     } catch (e) {
         return JSON.stringify({ ready: false, error: String(e && e.message ? e.message : e) });
@@ -1294,6 +1515,9 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
                 const metaDur = Number(attrs.durationInMillis || 0) / 1000;
                 const stateNum = Number(mk.playbackState || 0);
                 const PS = (window.MusicKit && window.MusicKit.PlaybackStates) || {};
+                const hasToken = !!(mk.musicUserToken && String(mk.musicUserToken).trim().length >= 40);
+                const isPreviewItem = !!(item && (item.isPreview === true || attrs.isPreview === true || (attrs.playParams && attrs.playParams.isPreview === true)));
+                const drmSupported = (typeof window.WebKitMediaKeys === 'function') || !!(navigator && typeof navigator.requestMediaKeySystemAccess === 'function');
                 handler.postMessage(JSON.stringify({
                     ready: true,
                     authorized: !!mk.isAuthorized,
@@ -1305,6 +1529,10 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
                     metaDur: isFinite(metaDur) ? metaDur : 0,
                     vol: typeof mk.volume === 'number' ? mk.volume : 1.0,
                     itemId: item ? String(item.id || (attrs.playParams && attrs.playParams.catalogId) || '') : '',
+                    urlPath: window.location ? String(window.location.pathname || '') : '',
+                    hasToken: hasToken,
+                    isPreviewItem: isPreviewItem,
+                    drmSupported: drmSupported,
                     error: extraError || ''
                 }));
             } catch (_) {}
@@ -1389,6 +1617,9 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
         const playDur = Number(mk.currentPlaybackDuration || 0);
         const metaDur = Number(attrs.durationInMillis || 0) / 1000;
         const stateNum = Number(mk.playbackState || 0);
+        const hasToken = !!(mk.musicUserToken && String(mk.musicUserToken).trim().length >= 40);
+        const isPreviewItem = !!(item && (item.isPreview === true || attrs.isPreview === true || (attrs.playParams && attrs.playParams.isPreview === true)));
+        const drmSupported = (typeof window.WebKitMediaKeys === 'function') || !!(navigator && typeof navigator.requestMediaKeySystemAccess === 'function');
         return JSON.stringify({
             ok: true,
             ready: true,
@@ -1400,7 +1631,11 @@ final class AppleMusicWebPlayer: NSObject, WKNavigationDelegate {
             playbackDur: isFinite(playDur) ? playDur : 0,
             metaDur: isFinite(metaDur) ? metaDur : 0,
             vol: typeof mk.volume === 'number' ? mk.volume : 1.0,
-            itemId: item ? String(item.id || (attrs.playParams && attrs.playParams.catalogId) || '') : ''
+            itemId: item ? String(item.id || (attrs.playParams && attrs.playParams.catalogId) || '') : '',
+            urlPath: window.location ? String(window.location.pathname || '') : '',
+            hasToken: hasToken,
+            isPreviewItem: isPreviewItem,
+            drmSupported: drmSupported
         });
     } catch (e) {
         return JSON.stringify({ ok: false, code: 'EXCEPTION', error: String(e && e.message ? e.message : e) });

@@ -83,7 +83,7 @@ struct OnboardingView: View {
                 Text("欢迎使用 Coda")
                     .font(.system(size: 26, weight: .bold))
                     .padding(.top, 14)
-                Text("登录音乐平台账号，同步歌单、每日推荐和会员音质。之后可在设置中添加更多账号并随时切换。")
+                Text("登录 Apple Music 账号，同步资料库、歌单与推荐并播放完整歌曲。之后可在设置中管理账号。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -91,8 +91,8 @@ struct OnboardingView: View {
                     .padding(.top, 8)
                     .padding(.horizontal, 8)
 
-                // Adds the scanned account; signing in flips isLoggedIn, which finishes the guide.
-                PlatformLoginPanel(initialProvider: MusicProvider.allCases[0], addsAccount: true,
+                // Signs into Apple Music and activates the live web playback session.
+                PlatformLoginPanel(initialProvider: .appleMusic, addsAccount: false,
                                    isBusy: $isSavingLogin, onDone: onFinish)
                     .frame(maxWidth: 360)
                     .padding(.top, 20)

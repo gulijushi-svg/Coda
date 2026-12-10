@@ -111,7 +111,7 @@ struct LibraryView: View {
     private var accountHeader: some View {
         LibraryAccountHeader(
             entries: LibraryAccountEntry.enabled,
-            loginProvider: account.provider,
+            loginProvider: .appleMusic,
             hasCloud: aggregate.hasCloud,
             onLogin: { showLogin = true },
             onCloud: { openPhoneShortcut(.cloud) },

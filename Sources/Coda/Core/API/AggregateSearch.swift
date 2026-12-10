@@ -48,6 +48,7 @@ final class AggregateSearch: ObservableObject {
     /// Free, or covered by the membership of that platform's account.
     static func isPlayable(_ track: Track) -> Bool {
         let provider = track.provider
+        if provider == .appleMusic { return AppleMusicAuth.shared.isLoggedIn }
         let member = AggregateMode.shared.account(of: provider)?.membership?.membership.isMember ?? false
         guard provider == .netease else { return track.fee == 0 || member }
         return track.playability(privilege: nil, isLoggedIn: true, vipType: member ? 11 : 0) == .playable

@@ -92,7 +92,7 @@ struct LikedSongsView: View {
                 }
 
                 if lists.isEmpty {
-                    EmptyStateView(icon: "heart", title: "暂无喜欢的音乐", subtitle: "登录音乐平台后，可在这里查看各平台的红心歌曲")
+                    EmptyStateView(icon: "heart", title: "暂无喜欢的音乐", subtitle: "登录 Apple Music 后，可在这里查看喜欢的歌曲")
                         .frame(minHeight: 300)
                 } else if isLoading {
                     MusicLibraryLoadingView()

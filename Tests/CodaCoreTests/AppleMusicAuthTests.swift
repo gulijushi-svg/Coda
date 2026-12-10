@@ -103,6 +103,14 @@ struct AppleMusicAuthTests {
         ]))
         #expect(AppleMusicWebLoginSession.extractMediaUserToken(from: [foreignCookie]) == nil)
         #expect(AppleMusicWebLoginSession.extractMediaUserToken(from: [foreignCookie, amCookie]) == rawToken)
+
+        // AM-Light 1.5s isAuthorized settle gate
+        #expect(!AppleMusicWebLoginSession.shouldFinishLogin(authorized: false, hasValidToken: true, authorizedDuration: 5.0, manualCheck: false))
+        #expect(!AppleMusicWebLoginSession.shouldFinishLogin(authorized: false, hasValidToken: true, authorizedDuration: 5.0, manualCheck: true))
+        #expect(!AppleMusicWebLoginSession.shouldFinishLogin(authorized: true, hasValidToken: false, authorizedDuration: 5.0, manualCheck: true))
+        #expect(!AppleMusicWebLoginSession.shouldFinishLogin(authorized: true, hasValidToken: true, authorizedDuration: 0.6, manualCheck: false))
+        #expect(AppleMusicWebLoginSession.shouldFinishLogin(authorized: true, hasValidToken: true, authorizedDuration: 1.5, manualCheck: false))
+        #expect(AppleMusicWebLoginSession.shouldFinishLogin(authorized: true, hasValidToken: true, authorizedDuration: 0.2, manualCheck: true))
     }
 
     @Test func membershipAndAccountIdentifiers() {

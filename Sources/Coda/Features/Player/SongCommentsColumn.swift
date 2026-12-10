@@ -85,9 +85,6 @@ struct SongCommentsColumn: View {
                             Text(error).foregroundStyle(.white.opacity(0.65))
                             Button("重新加载") { Task { await model.reload() } }
                                 .buttonStyle(.bordered)
-                            if account.authenticatedAccountID == nil {
-                                Button("登录网易云音乐", action: openLogin)
-                            }
                         }
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity, minHeight: 140)

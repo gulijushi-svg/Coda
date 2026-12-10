@@ -1,12 +1,17 @@
 import SwiftUI
 import WebKit
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
 
-/// Apple Music sign-in panel hosted inside `PlatformLoginPanel` (both Settings login sheet
-/// and first-launch onboarding). Primary flow uses an isolated `WKWebView` to sign in on
-/// `music.apple.com` and capture `Media-User-Token` automatically; manual Token / Cookie
-/// paste is provided as a fallback.
+/// Apple Music sign-in panel hosted inside `LoginSheet` and first-launch onboarding.
+/// Uses a persistent `WKWebView` to sign in on `music.apple.com` (ported from AM-Light's
+/// `web_am_player.rs`), waits until `MusicKit.getInstance().isAuthorized` settles, and hands
+/// the live authenticated `WKWebView` directly to `AppleMusicWebPlayer` for full-length playback.
 struct AppleMusicLoginPanel: View {
-    /// Adds the signed-in account to the saved list instead of switching to it.
+    /// Kept for call-site compatibility; Apple Music sign-in always activates and updates the live session.
     var addsAccount = false
     /// Reported to the parent sheet so it stays open while credentials are verified and saved.
     @Binding var isBusy: Bool
@@ -17,8 +22,6 @@ struct AppleMusicLoginPanel: View {
     @State private var storefront: AppleMusicStorefront = .defaultForCurrentLocale()
     @State private var webSession: AppleMusicWebLoginSession?
     @State private var showWebLogin = false
-    @State private var showManualInput = false
-    @State private var manualTokenInput = ""
     @State private var isVerifying = false
     @State private var statusMessage: String?
     @State private var statusIsError = false
@@ -27,7 +30,7 @@ struct AppleMusicLoginPanel: View {
 
     var body: some View {
         VStack(spacing: Theme.Spacing.control) {
-            Text("在 Apple Music 官方网页登录 Apple ID，将自动获取 Media-User-Token 并保存在本机钥匙串")
+            Text("在 Apple Music 官方网页完成 Apple ID 登录，授权后将直接通过网页 MusicKit 播放完整歌曲")
                 .font(Theme.Typography.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -62,72 +65,11 @@ struct AppleMusicLoginPanel: View {
             .disabled(isVerifying)
             .padding(.horizontal, Theme.Spacing.component)
 
-            Divider()
-                .padding(.horizontal, Theme.Spacing.component)
-
-            VStack(spacing: Theme.Spacing.small) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        showManualInput.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text("手动粘贴 Media-User-Token / Cookie")
-                        Image(systemName: showManualInput ? "chevron.up" : "chevron.down")
-                            .font(.caption2)
-                    }
-                    .font(Theme.Typography.caption)
-                    .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .disabled(isVerifying)
-
-                if showManualInput {
-                    VStack(spacing: Theme.Spacing.small) {
-                        TextField("粘贴 media-user-token 或完整 Cookie 字符串", text: $manualTokenInput)
-                            .textFieldStyle(.roundedBorder)
-                            .font(Theme.Typography.caption)
-                            #if os(iOS)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            #endif
-                            .disabled(isVerifying)
-
-                        HStack(spacing: Theme.Spacing.small) {
-                            Button("从剪贴板粘贴") {
-                                if let text = Platform.pasteboardString, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    manualTokenInput = text
-                                    statusMessage = nil
-                                    statusIsError = false
-                                } else {
-                                    statusIsError = true
-                                    statusMessage = "剪贴板为空，请先复制 media-user-token 或 Cookie"
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(isVerifying)
-
-                            Spacer()
-
-                            Button("验证并登录") {
-                                submitManualToken()
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(Theme.accent)
-                            .controlSize(.small)
-                            .disabled(isVerifying || manualTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                    }
-                    .padding(.horizontal, Theme.Spacing.component)
-                }
-            }
-
             if isVerifying {
                 HStack(spacing: Theme.Spacing.small) {
                     ProgressView()
                         .controlSize(.small)
-                    Text(statusMessage ?? "正在验证 Apple Music 凭证…")
+                    Text(statusMessage ?? "正在验证 Apple Music 登录状态…")
                         .font(Theme.Typography.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -174,13 +116,10 @@ struct AppleMusicLoginPanel: View {
         statusIsError = false
         webErrorMessage = nil
         webSession?.close()
-        if !addsAccount {
-            AppleMusicWebPlayer.shared.teardownForInteractiveLogin()
-        }
-        let session = AppleMusicWebLoginSession(
-            storefront: storefront.rawValue,
-            usesPersistentStore: !addsAccount
-        )
+        // Close any previous hidden playback WebView (preserving cookies) before opening the
+        // interactive login WebView in the same persistent data store.
+        AppleMusicWebPlayer.shared.teardownForInteractiveLogin()
+        let session = AppleMusicWebLoginSession(storefront: storefront.rawValue)
         webSession = session
         showWebLogin = true
         session.start()
@@ -195,20 +134,14 @@ struct AppleMusicLoginPanel: View {
     private func handleCapturedWebCredential(_ captured: AppleMusicWebLoginSession.CapturedCredential) {
         guard !isVerifying else { return }
         webErrorMessage = nil
-        verifyAndSave(rawToken: captured.userToken, storefrontHint: captured.storefront ?? storefront.rawValue, fromWebLogin: true)
+        verifyAndSave(rawToken: captured.userToken, storefrontHint: captured.storefront ?? storefront.rawValue)
     }
 
-    private func submitManualToken() {
-        let raw = manualTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else { return }
-        verifyAndSave(rawToken: raw, storefrontHint: storefront.rawValue, fromWebLogin: false)
-    }
-
-    private func verifyAndSave(rawToken: String, storefrontHint: String?, fromWebLogin: Bool) {
+    private func verifyAndSave(rawToken: String, storefrontHint: String?) {
         verificationTask?.cancel()
         isVerifying = true
         statusIsError = false
-        statusMessage = "正在验证 Apple Music 凭证…"
+        statusMessage = "正在验证 Apple Music 账号状态…"
         verificationTask = Task {
             defer { isVerifying = false }
             do {
@@ -217,27 +150,48 @@ struct AppleMusicLoginPanel: View {
                     storefrontHint: storefrontHint
                 )
                 try Task.checkCancellation()
-                statusMessage = "正在保存账号信息…"
-                if addsAccount {
-                    let item = try await MusicAccountManager.shared.addAccount(
-                        provider: .appleMusic,
-                        credentials: authenticated.credentials,
-                        nickname: authenticated.nickname
-                    )
-                    ToastCenter.shared.show(MusicAccountManager.shared.addedMessage(for: item))
-                } else {
-                    try await MusicAccountManager.shared.saveAndActivate(
-                        provider: .appleMusic,
-                        credentials: authenticated.credentials,
-                        nickname: authenticated.nickname
-                    )
-                    ToastCenter.shared.show(authenticated.result.message)
+                statusMessage = "正在保存并启用 Apple Music…"
+
+                // Always activate Apple Music so `AppleMusicAuth.shared` and the active
+                // account immediately reflect the freshly signed-in session.
+                try await MusicAccountManager.shared.saveAndActivate(
+                    provider: .appleMusic,
+                    credentials: authenticated.credentials,
+                    nickname: authenticated.nickname
+                )
+
+                // Promote Apple Music to the front of platform order when no other platform
+                // has a signed-in account, so merged search and playback prefer Apple Music.
+                let hasOtherSignedIn = MusicAccountManager.shared.accounts.contains { $0.provider != .appleMusic }
+                if !hasOtherSignedIn && AggregateMode.shared.order.first != .appleMusic {
+                    let reordered = [.appleMusic] + AggregateMode.shared.order.filter { $0 != .appleMusic }
+                    AggregateMode.shared.setOrder(reordered)
                 }
+
+                let verifiedStorefront = authenticated.credentials["storefront"]
+                    ?? authenticated.result.detectedStorefront
+                    ?? storefrontHint
+                    ?? storefront.rawValue
+                let verifiedToken = authenticated.credentials["media_user_token"] ?? rawToken
+
+                // Hand the live, already-authorized WKWebView straight to AppleMusicWebPlayer
+                // BEFORE dismissing the sheet so FairPlay DRM & MusicKit JS stay warm with zero reload.
+                let adoptedWebView = webSession?.detachAuthenticatedWebView()
                 showWebLogin = false
-                closeWebLogin()
-                if !addsAccount {
+                webSession = nil
+                webErrorMessage = nil
+
+                if let adoptedWebView {
+                    AppleMusicWebPlayer.shared.adoptAuthenticatedWebView(
+                        adoptedWebView,
+                        token: verifiedToken,
+                        storefront: verifiedStorefront
+                    )
+                } else {
                     AppleMusicWebPlayer.shared.warmUpIfSignedIn()
                 }
+
+                ToastCenter.shared.show(authenticated.result.message)
                 done()
             } catch is CancellationError {
                 return
@@ -245,11 +199,9 @@ struct AppleMusicLoginPanel: View {
                 let message = error.localizedDescription
                 statusIsError = true
                 statusMessage = message
-                if fromWebLogin {
-                    webErrorMessage = message
-                    let normalized = AppleMusicAuth.normalizeUserToken(rawToken)
-                    webSession?.resumeAfterVerificationFailure(rejectedToken: normalized)
-                }
+                webErrorMessage = message
+                let normalized = AppleMusicAuth.normalizeUserToken(rawToken)
+                webSession?.resumeAfterVerificationFailure(rejectedToken: normalized)
             }
         }
     }
@@ -259,8 +211,8 @@ struct AppleMusicLoginPanel: View {
     }
 }
 
-/// Interactive `WKWebView` sheet for signing in to `https://music.apple.com` and capturing
-/// `Media-User-Token` automatically across macOS and iOS/iPadOS.
+/// Interactive `WKWebView` sheet for signing in to `https://music.apple.com` and handing the
+/// authenticated WebView straight to `AppleMusicWebPlayer` across macOS and iOS/iPadOS.
 struct AppleMusicWebLoginSheet: View {
     @ObservedObject var session: AppleMusicWebLoginSession
     let isVerifying: Bool
@@ -338,7 +290,7 @@ struct AppleMusicWebLoginSheet: View {
 
     private var browserContent: some View {
         ZStack {
-            AppleMusicWebViewRepresentable(webView: session.webView)
+            AppleMusicWebViewRepresentable(webView: session.webView, isDetached: session.isDetached)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if let popup = session.popupWebView {
@@ -358,7 +310,7 @@ struct AppleMusicWebLoginSheet: View {
 
                     Divider()
 
-                    AppleMusicWebViewRepresentable(webView: popup)
+                    AppleMusicWebViewRepresentable(webView: popup, isDetached: false)
                         .id(ObjectIdentifier(popup))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -368,7 +320,7 @@ struct AppleMusicWebLoginSheet: View {
             if isVerifying {
                 VStack(spacing: Theme.Spacing.control) {
                     ProgressView()
-                    Text("正在验证 Apple Music 凭证…")
+                    Text("正在验证 Apple Music 账号状态…")
                         .font(Theme.Typography.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -410,16 +362,57 @@ private extension View {
     }
 }
 
+/// Hosts a `WKWebView` inside a neutral container view so `detachAuthenticatedWebView()` can
+/// cleanly reparent the live `WKWebView` to `AppleMusicWebPlayer` before SwiftUI tears down
+/// the sheet, preventing sheet dismissal from ever disturbing the adopted player WebView.
 #if os(macOS)
 private struct AppleMusicWebViewRepresentable: NSViewRepresentable {
     let webView: WKWebView
-    func makeNSView(context: Context) -> WKWebView { webView }
-    func updateNSView(_ nsView: WKWebView, context: Context) {}
+    let isDetached: Bool
+
+    func makeNSView(context: Context) -> NSView {
+        let container = NSView(frame: .zero)
+        attachIfNeeded(to: container)
+        return container
+    }
+
+    func updateNSView(_ container: NSView, context: Context) {
+        attachIfNeeded(to: container)
+    }
+
+    private func attachIfNeeded(to container: NSView) {
+        guard !isDetached else { return }
+        if webView.superview !== container {
+            webView.removeFromSuperview()
+            webView.frame = container.bounds
+            webView.autoresizingMask = [.width, .height]
+            container.addSubview(webView)
+        }
+    }
 }
 #else
 private struct AppleMusicWebViewRepresentable: UIViewRepresentable {
     let webView: WKWebView
-    func makeUIView(context: Context) -> WKWebView { webView }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    let isDetached: Bool
+
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView(frame: .zero)
+        attachIfNeeded(to: container)
+        return container
+    }
+
+    func updateUIView(_ container: UIView, context: Context) {
+        attachIfNeeded(to: container)
+    }
+
+    private func attachIfNeeded(to container: UIView) {
+        guard !isDetached else { return }
+        if webView.superview !== container {
+            webView.removeFromSuperview()
+            webView.frame = container.bounds
+            webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            container.addSubview(webView)
+        }
+    }
 }
 #endif

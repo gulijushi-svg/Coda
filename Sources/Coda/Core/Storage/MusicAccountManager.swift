@@ -432,6 +432,9 @@ final class MusicAccountManager: ObservableObject {
         item.avatarURL = avatar.flatMap { $0.isEmpty ? nil : $0 } ?? existing?.avatarURL
         var next = accounts.filter { $0.id != id }; next.append(item)
         try persist(next)
+        if provider == .appleMusic {
+            try AppleMusicAuth.shared.restore(credentials)
+        }
         let account = AccountStore.shared
         // A platform's first account is used right away; with no base session it also becomes the base.
         if !next.contains(where: { $0.provider == provider && $0.id != id }) {

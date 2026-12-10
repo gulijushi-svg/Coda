@@ -102,6 +102,46 @@ struct AppleMusicWebPlayerTests {
         #expect(!AppleMusicWebPlayer.isLikelyPreviewOnly(authorized: true, playbackDuration: 28.0, expectedDuration: 28.0))
         // Duration not yet reported while priming is NOT flagged as preview.
         #expect(!AppleMusicWebPlayer.isLikelyPreviewOnly(authorized: true, playbackDuration: 0, expectedDuration: 240))
+        // Explicit MusicKit preview item flag is always detected.
+        #expect(AppleMusicWebPlayer.isLikelyPreviewOnly(authorized: true, playbackDuration: 0, expectedDuration: 240, isPreviewItem: true))
+    }
+
+    @Test func storefrontPathAndPreviewDiagnosticsClassifyRootCauses() {
+        #expect(AppleMusicWebPlayer.storefrontFromPath("/us/home") == "us")
+        #expect(AppleMusicWebPlayer.storefrontFromPath("/JP/search") == "jp")
+        #expect(AppleMusicWebPlayer.storefrontFromPath("/") == nil)
+        #expect(AppleMusicWebPlayer.storefrontFromPath(nil) == nil)
+
+        let unauthSnap = AppleMusicWebSnapshot(
+            ready: true, authorized: false, storefront: "cn", state: .playing,
+            position: 1, playbackDuration: 30, metadataDuration: 240, volume: 1,
+            itemID: "1", error: nil, urlPath: "/cn/search", hasToken: false, isPreviewItem: true, drmSupported: true
+        )
+        #expect(AppleMusicWebPlayer.previewDiagnosticMessage(snapshot: unauthSnap, expectedDuration: 240, accountStorefront: "cn").contains("auth=false"))
+
+        let noDRMSnap = AppleMusicWebSnapshot(
+            ready: true, authorized: true, storefront: "cn", state: .playing,
+            position: 1, playbackDuration: 30, metadataDuration: 240, volume: 1,
+            itemID: "1", error: nil, urlPath: "/cn/search", hasToken: true, isPreviewItem: true, drmSupported: false
+        )
+        #expect(AppleMusicWebPlayer.previewDiagnosticMessage(snapshot: noDRMSnap, expectedDuration: 240, accountStorefront: "cn").contains("drm=off"))
+
+        let mismatchSnap = AppleMusicWebSnapshot(
+            ready: true, authorized: true, storefront: "us", state: .playing,
+            position: 1, playbackDuration: 30, metadataDuration: 240, volume: 1,
+            itemID: "1", error: nil, urlPath: "/cn/search", hasToken: true, isPreviewItem: true, drmSupported: true
+        )
+        #expect(AppleMusicWebPlayer.previewDiagnosticMessage(snapshot: mismatchSnap, expectedDuration: 240, accountStorefront: "us").contains("地区不匹配"))
+
+        let genericSnap = AppleMusicWebSnapshot(
+            ready: true, authorized: true, storefront: "jp", state: .playing,
+            position: 1, playbackDuration: 30, metadataDuration: 240, volume: 1,
+            itemID: "1", error: nil, urlPath: "/jp/search", hasToken: true, isPreviewItem: false, drmSupported: true
+        )
+        let msg = AppleMusicWebPlayer.previewDiagnosticMessage(snapshot: genericSnap, expectedDuration: 240, accountStorefront: "jp")
+        #expect(msg.contains("JP"))
+        #expect(msg.contains("drm=on"))
+        #expect(msg.contains("30s/240s"))
     }
 
     @Test func trackEndDetectionGuardsAgainstStartupTransitions() {
@@ -123,7 +163,7 @@ struct AppleMusicWebPlayerTests {
 
     @Test func snapshotAndPlayCommandJSONParsing() throws {
         let snapshotJSON = #"""
-        {"ready":true,"authorized":true,"storefront":"cn","state":2,"stateName":"playing","pos":42.5,"playbackDur":238.4,"metaDur":239.0,"vol":0.85,"itemId":"1440857781"}
+        {"ready":true,"authorized":true,"storefront":"cn","state":2,"stateName":"playing","pos":42.5,"playbackDur":238.4,"metaDur":239.0,"vol":0.85,"itemId":"1440857781","urlPath":"/cn/search","hasToken":true,"isPreviewItem":false,"drmSupported":true}
         """#
         let snap = try #require(AppleMusicWebPlayer.parseSnapshotJSON(snapshotJSON))
         #expect(snap.ready)
@@ -135,6 +175,10 @@ struct AppleMusicWebPlayerTests {
         #expect(snap.metadataDuration == 239.0)
         #expect(snap.effectiveDuration == 238.4)
         #expect(snap.itemID == "1440857781")
+        #expect(snap.urlPath == "/cn/search")
+        #expect(snap.hasToken)
+        #expect(!snap.isPreviewItem)
+        #expect(snap.drmSupported == true)
 
         let okPlayJSON = #"""
         {"ok":true,"authorized":true,"storefront":"jp","state":2,"stateName":"playing","pos":0.0,"playbackDur":0,"metaDur":210.0,"itemId":"12345"}
@@ -208,15 +252,20 @@ struct AppleMusicWebPlayerTests {
         #expect(!AppleMusicWebDataStore.isAppleMusicCookieDomain(".evil-apple.com"))
     }
 
-    @Test func routingPrefersAppleMusicWebPlayerWhenSignedInUnlessThirdPartyForced() {
+    @Test func routingPrefersAppleMusicWebPlayerWhenSignedInUnlessThirdPartyWithCustomSources() {
         #expect(PlaybackSourceResolver.shouldUseAppleMusicWebPlayer(
             provider: .appleMusic, isAppleMusicSignedIn: true, sourcePreference: .auto
         ))
         #expect(PlaybackSourceResolver.shouldUseAppleMusicWebPlayer(
             provider: .appleMusic, isAppleMusicSignedIn: true, sourcePreference: .official
         ))
+        // `.thirdParty` without any enabled custom sources still uses AppleMusicWebPlayer (never drops to 30s preview).
+        #expect(PlaybackSourceResolver.shouldUseAppleMusicWebPlayer(
+            provider: .appleMusic, isAppleMusicSignedIn: true, sourcePreference: .thirdParty, hasEnabledCustomSources: false
+        ))
+        // `.thirdParty` with enabled custom sources respects the user's explicit third-party override.
         #expect(!PlaybackSourceResolver.shouldUseAppleMusicWebPlayer(
-            provider: .appleMusic, isAppleMusicSignedIn: true, sourcePreference: .thirdParty
+            provider: .appleMusic, isAppleMusicSignedIn: true, sourcePreference: .thirdParty, hasEnabledCustomSources: true
         ))
         #expect(!PlaybackSourceResolver.shouldUseAppleMusicWebPlayer(
             provider: .appleMusic, isAppleMusicSignedIn: false, sourcePreference: .auto

@@ -8,7 +8,7 @@ import WebKit
 /// Persistent WebKit data store shared between interactive Apple Music web login
 /// (`AppleMusicWebLoginSession`) and background MusicKit JS playback (`AppleMusicWebPlayer`),
 /// keeping FairPlay DRM sessions, Apple ID cookies, and `music.apple.com` storage intact
-/// across app launches without leaking into unrelated WebViews.
+/// across app launches.
 @MainActor
 enum AppleMusicWebDataStore {
     enum CookieSyncOutcome: Equatable, Sendable {
@@ -18,43 +18,18 @@ enum AppleMusicWebDataStore {
         case skippedInvalidToken
     }
 
-    private static let storeIdentifier = UUID(uuidString: "A7B48E4D-6F21-4B09-9C63-8D51E2A74C10")!
-
+    /// Always uses `WKWebsiteDataStore.default()` so WebKit FairPlay EME, Apple ID
+    /// cross-origin cookies, and `idmsa.apple.com` sign-in popups share the exact
+    /// persistent profile across login and playback on all macOS and iOS versions.
     static func shared() -> WKWebsiteDataStore {
-        #if os(macOS)
-        return WKWebsiteDataStore(forIdentifier: storeIdentifier)
-        #else
-        if #available(iOS 17.0, *) {
-            return WKWebsiteDataStore(forIdentifier: storeIdentifier)
-        }
-        return WKWebsiteDataStore.default()
-        #endif
+        .default()
     }
 
-    /// Removes stored Apple Music cookies, localStorage, and WebKit records from the shared store.
+    /// Removes stored Apple Music cookies, localStorage, and WebKit records from the store,
+    /// strictly scoped to Apple domains (`apple.com`, `icloud.com`, `mzstatic.com`).
     static func clearAppleMusicData(in store: WKWebsiteDataStore? = nil) async {
         let target = store ?? shared()
         let allTypes = WKWebsiteDataStore.allWebsiteDataTypes()
-
-        #if os(macOS)
-        let usesDedicatedStore = true
-        #else
-        let usesDedicatedStore: Bool
-        if #available(iOS 17.0, *) {
-            usesDedicatedStore = true
-        } else {
-            usesDedicatedStore = false
-        }
-        #endif
-
-        if usesDedicatedStore && store == nil {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                target.removeData(ofTypes: allTypes, modifiedSince: .distantPast) {
-                    continuation.resume()
-                }
-            }
-            return
-        }
 
         let records = await withCheckedContinuation { (continuation: CheckedContinuation<[WKWebsiteDataRecord], Never>) in
             target.fetchDataRecords(ofTypes: allTypes) { records in
@@ -79,7 +54,7 @@ enum AppleMusicWebDataStore {
     /// - If the exact token already exists (e.g. from interactive web login), preserves all
     ///   Apple ID / MusicKit cookies and storage untouched.
     /// - If a different account's token exists, clears stale Apple Music web data first, then seeds.
-    /// - If no token exists yet (e.g. manual token paste or upgrade from an older build), seeds it.
+    /// - If no token exists yet (e.g. upgrade from an older build), seeds it.
     @discardableResult
     static func syncMediaUserToken(_ rawToken: String, in store: WKWebsiteDataStore? = nil) async -> CookieSyncOutcome {
         let normalized = AppleMusicAuth.normalizeUserToken(rawToken)
@@ -155,10 +130,14 @@ enum AppleMusicWebDataStore {
 }
 
 /// Interactive WebKit session for Apple ID sign-in on `music.apple.com`.
-/// Uses the shared persistent `AppleMusicWebDataStore` by default so the full Apple Music
-/// web session (cookies + MusicKit JS storage) carries straight into `AppleMusicWebPlayer`
-/// for full-length FairPlay playback; pass `usesPersistentStore: false` when adding a
-/// secondary account without disturbing the active session.
+///
+/// Ported from AM-Light's `web_am_player.rs` interactive login flow:
+/// 1. Always runs in the shared persistent `AppleMusicWebDataStore` (`WKWebsiteDataStore.default()`).
+/// 2. Waits until `window.MusicKit.getInstance().isAuthorized === true` stays stable for at least
+///    `1.5s` (instead of tearing down the WebView the instant a cookie appears).
+/// 3. Hands the live, already-authorized `WKWebView` directly to `AppleMusicWebPlayer` via
+///    `detachAuthenticatedWebView()` so FairPlay DRM and MusicKit JS playback start immediately
+///    with zero cold-start cookie loss.
 @MainActor
 final class AppleMusicWebLoginSession: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
     struct CapturedCredential: Equatable, Sendable {
@@ -173,32 +152,44 @@ final class AppleMusicWebLoginSession: NSObject, ObservableObject, WKNavigationD
         let userToken: String?
     }
 
+    /// Mirrors AM-Light's 1.5s stability gate after `mk.isAuthorized` flips true so Apple ID
+    /// cookies, localStorage, and MusicKit JS state settle before handing off the WebView.
+    nonisolated static let authorizationSettleDelay: TimeInterval = 1.5
+    private static let cookieAuthReloadDelay: TimeInterval = 4.0
+
     let webView: WKWebView
     @Published private(set) var popupWebView: WKWebView?
     @Published private(set) var isLoading = true
     @Published private(set) var statusText = "正在加载 Apple Music 网页端…"
     @Published private(set) var captured: CapturedCredential?
+    @Published private(set) var isDetached = false
 
     private let storefront: String
     private var pollTask: Task<Void, Never>?
     private var rejectedTokens: Set<String> = []
     private var closed = false
     private var lastKnownStorefront: String?
+    private var authorizedSince: TimeInterval?
+    private var cookieWithoutAuthSince: TimeInterval?
+    private var didAutoReloadForAuth = false
 
-    init(storefront: String = "cn", usesPersistentStore: Bool = true) {
+    init(storefront: String = "cn") {
         let sf = AppleMusicAuth.normalizeStorefront(storefront) ?? "cn"
         self.storefront = sf
         self.lastKnownStorefront = sf
 
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = usesPersistentStore ? AppleMusicWebDataStore.shared() : .nonPersistent()
+        configuration.websiteDataStore = AppleMusicWebDataStore.shared()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+        configuration.mediaTypesRequiringUserActionForPlayback = []
         #if os(iOS)
         configuration.defaultWebpagePreferences.preferredContentMode = .desktop
         configuration.allowsInlineMediaPlayback = true
+        configuration.allowsPictureInPictureMediaPlayback = false
         #endif
+        configuration.userContentController.addUserScript(AppleMusicWebPlayer.mediaSessionGuardUserScript())
 
-        self.webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 820, height: 640), configuration: configuration)
+        self.webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1024, height: 768), configuration: configuration)
         super.init()
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -218,6 +209,9 @@ final class AppleMusicWebLoginSession: NSObject, ObservableObject, WKNavigationD
     func reload() {
         guard !closed else { return }
         isLoading = true
+        authorizedSince = nil
+        cookieWithoutAuthSince = nil
+        didAutoReloadForAuth = false
         statusText = "正在重新加载 Apple Music 网页端…"
         if webView.url == nil {
             loadHome()
@@ -237,20 +231,43 @@ final class AppleMusicWebLoginSession: NSObject, ObservableObject, WKNavigationD
 
     /// Resumes polling when an earlier candidate token failed verification.
     func resumeAfterVerificationFailure(rejectedToken: String? = nil) {
-        guard !closed else { return }
+        guard !closed, !isDetached else { return }
         if let rejectedToken, !rejectedToken.isEmpty {
             rejectedTokens.insert(rejectedToken)
         }
         captured = nil
+        authorizedSince = nil
+        cookieWithoutAuthSince = nil
+        didAutoReloadForAuth = false
         statusText = "请在网页中重新完成 Apple ID 登录"
         startPolling()
     }
 
-    /// Manually checks both `window.MusicKit.getInstance()` and the isolated cookie store.
+    /// Manually checks both `window.MusicKit.getInstance()` and the persistent cookie store.
     func checkNow() {
-        guard !closed else { return }
+        guard !closed, !isDetached else { return }
         statusText = "正在检测登录状态…"
         Task { await probeForToken(manual: true) }
+    }
+
+    /// Transfers ownership of the live, already-authorized `WKWebView` to `AppleMusicWebPlayer`
+    /// without calling `stopLoading()`, detaching it from the login sheet container cleanly first.
+    func detachAuthenticatedWebView() -> WKWebView? {
+        guard !closed, !isDetached else { return nil }
+        isDetached = true
+        closed = true
+        pollTask?.cancel()
+        pollTask = nil
+        if let popup = popupWebView {
+            popup.stopLoading()
+            popup.navigationDelegate = nil
+            popup.uiDelegate = nil
+            popupWebView = nil
+        }
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.removeFromSuperview()
+        return webView
     }
 
     func close() {
@@ -264,6 +281,7 @@ final class AppleMusicWebLoginSession: NSObject, ObservableObject, WKNavigationD
             popup.uiDelegate = nil
             popupWebView = nil
         }
+        guard !isDetached else { return }
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
@@ -282,7 +300,7 @@ final class AppleMusicWebLoginSession: NSObject, ObservableObject, WKNavigationD
         pollTask?.cancel()
         pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(1_200))
+                try? await Task.sleep(for: .milliseconds(600))
                 guard !Task.isCancelled, let self, !self.closed, self.captured == nil else { return }
                 await self.probeForToken(manual: false)
             }
@@ -292,35 +310,71 @@ final class AppleMusicWebLoginSession: NSObject, ObservableObject, WKNavigationD
     private func probeForToken(manual: Bool) async {
         guard !closed, captured == nil else { return }
 
-        // 1. Primary path (same as AM-Light): read window.MusicKit.getInstance()
-        if let state = await evaluateMusicKitState() {
-            if let sf = state.storefront {
-                lastKnownStorefront = sf
-            }
-            if let rawToken = state.userToken {
-                let normalized = AppleMusicAuth.normalizeUserToken(rawToken)
-                let accepted = !normalized.isEmpty
-                    && normalized.count >= 40
-                    && !rejectedTokens.contains(normalized)
-                    && (state.authorized || AppleMusicAuth.looksLikeMediaUserToken(normalized))
-                if accepted {
-                    deliverCaptured(token: normalized, storefront: state.storefront ?? lastKnownStorefront)
-                    return
-                }
-            }
+        let now = ProcessInfo.processInfo.systemUptime
+        let state = await evaluateMusicKitState()
+        if let sf = state?.storefront {
+            lastKnownStorefront = sf
         }
 
-        // 2. Fallback path: read isolated WKHTTPCookieStore (`media-user-token` may be HttpOnly)
+        let mkToken: String? = state?.userToken.flatMap { raw -> String? in
+            let normalized = AppleMusicAuth.normalizeUserToken(raw)
+            guard normalized.count >= 40, !rejectedTokens.contains(normalized) else { return nil }
+            return normalized
+        }
+
         let cookies = await allCookies()
-        if let cookieToken = Self.extractMediaUserToken(from: cookies),
-           !rejectedTokens.contains(cookieToken) {
-            let urlSF = Self.storefrontFromURL(webView.url)
-            deliverCaptured(token: cookieToken, storefront: lastKnownStorefront ?? urlSF)
+        let cookieToken = Self.extractMediaUserToken(from: cookies).flatMap {
+            rejectedTokens.contains($0) ? nil : $0
+        }
+
+        let candidateToken = mkToken ?? cookieToken
+        let isAuthorized = state?.authorized == true
+
+        if isAuthorized && candidateToken != nil {
+            if authorizedSince == nil {
+                authorizedSince = now
+            }
+            cookieWithoutAuthSince = nil
+            let elapsed = now - (authorizedSince ?? now)
+            if Self.shouldFinishLogin(
+                authorized: true,
+                hasValidToken: true,
+                authorizedDuration: elapsed,
+                manualCheck: manual
+            ) {
+                let sf = state?.storefront ?? lastKnownStorefront ?? Self.storefrontFromURL(webView.url)
+                deliverCaptured(token: candidateToken!, storefront: sf)
+                return
+            }
+            statusText = "已检测到 Apple ID 登录成功，正在等待会话稳定…"
             return
         }
 
+        authorizedSince = nil
+
+        // Cookie exists (e.g. written by the Apple ID popup) but MusicKit JS on the main page
+        // has not flipped `isAuthorized` yet: wait briefly, then reload once so MusicKit JS
+        // hydrates the signed-in session before we hand the WebView off to the player.
+        if cookieToken != nil && popupWebView == nil {
+            if cookieWithoutAuthSince == nil {
+                cookieWithoutAuthSince = now
+            }
+            let waitElapsed = now - (cookieWithoutAuthSince ?? now)
+            statusText = "已检测到登录凭证，正在同步 Apple Music 网页授权状态…"
+            if !didAutoReloadForAuth && (manual || waitElapsed >= Self.cookieAuthReloadDelay) {
+                didAutoReloadForAuth = true
+                cookieWithoutAuthSince = nil
+                isLoading = true
+                statusText = "正在刷新页面以完成 Apple Music 授权…"
+                webView.reload()
+                return
+            }
+        } else {
+            cookieWithoutAuthSince = nil
+        }
+
         if manual {
-            statusText = "尚未检测到已登录的 Apple Music 会话，请在页面中点击「登录」完成 Apple ID 验证"
+            statusText = "尚未检测到已授权的 Apple Music 会话，请在页面中点击「登录」完成 Apple ID 验证"
         }
     }
 
@@ -328,7 +382,7 @@ final class AppleMusicWebLoginSession: NSObject, ObservableObject, WKNavigationD
         guard !closed, captured == nil else { return }
         pollTask?.cancel()
         pollTask = nil
-        statusText = "已获取登录凭证，正在验证账号状态…"
+        statusText = "已确认 Apple Music 网页授权，正在验证账号状态…"
         captured = CapturedCredential(userToken: token, storefront: storefront)
     }
 
@@ -363,7 +417,7 @@ final class AppleMusicWebLoginSession: NSObject, ObservableObject, WKNavigationD
                 lastKnownStorefront = sf
             }
             if captured == nil {
-                statusText = "请在页面中登录 Apple ID，登录完成后将自动捕获凭证"
+                statusText = "请在页面中登录 Apple ID，授权完成后将自动接入播放引擎"
             }
         }
         Task { await probeForToken(manual: false) }
@@ -441,16 +495,31 @@ final class AppleMusicWebLoginSession: NSObject, ObservableObject, WKNavigationD
             webView.navigationDelegate = nil
             webView.uiDelegate = nil
             popupWebView = nil
-            statusText = "验证窗口已关闭，正在读取登录状态…"
+            statusText = "验证窗口已关闭，正在等待 Apple Music 网页授权…"
             Task {
                 // Give MusicKit JS a brief beat to process window.opener.postMessage.
-                try? await Task.sleep(for: .milliseconds(350))
+                try? await Task.sleep(for: .milliseconds(500))
                 await self.probeForToken(manual: false)
             }
         }
     }
 
     // MARK: - Pure helpers (unit-tested)
+
+    /// Mirrors AM-Light's interactive login completion rule (`should_auto_switch_after_login`):
+    /// requires `mk.isAuthorized === true` and a valid token to stay active for at least
+    /// `authorizationSettleDelay` (1.5s) unless triggered explicitly via manual check.
+    nonisolated static func shouldFinishLogin(
+        authorized: Bool,
+        hasValidToken: Bool,
+        authorizedDuration: TimeInterval?,
+        manualCheck: Bool
+    ) -> Bool {
+        guard authorized, hasValidToken else { return false }
+        if manualCheck { return true }
+        guard let authorizedDuration, authorizedDuration.isFinite else { return false }
+        return authorizedDuration >= authorizationSettleDelay
+    }
 
     nonisolated static func loginURL(storefront: String) -> URL? {
         let sf = AppleMusicAuth.normalizeStorefront(storefront) ?? "cn"

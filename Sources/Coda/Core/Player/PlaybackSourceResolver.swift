@@ -256,9 +256,11 @@ enum PlaybackSourceResolver {
     nonisolated static func shouldUseAppleMusicWebPlayer(
         provider: MusicProvider,
         isAppleMusicSignedIn: Bool,
-        sourcePreference: PlaybackSourcePreference
+        sourcePreference: PlaybackSourcePreference,
+        hasEnabledCustomSources: Bool = false
     ) -> Bool {
-        provider == .appleMusic && isAppleMusicSignedIn && sourcePreference != .thirdParty
+        guard provider == .appleMusic, isAppleMusicSignedIn else { return false }
+        return sourcePreference != .thirdParty || !hasEnabledCustomSources
     }
 
     /// Resolve the likely next track while the current one plays, so the
@@ -268,7 +270,8 @@ enum PlaybackSourceResolver {
         if shouldUseAppleMusicWebPlayer(
             provider: track.provider,
             isAppleMusicSignedIn: AppleMusicAuth.shared.isLoggedIn,
-            sourcePreference: SettingsManager.shared.sourcePreference
+            sourcePreference: SettingsManager.shared.sourcePreference,
+            hasEnabledCustomSources: !CustomSourceStore.shared.enabledSources.isEmpty
         ) {
             AppleMusicWebPlayer.shared.warmUpIfSignedIn()
             return

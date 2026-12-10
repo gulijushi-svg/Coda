@@ -569,7 +569,8 @@ final class PlayerService: ObservableObject {
         PlaybackSourceResolver.shouldUseAppleMusicWebPlayer(
             provider: track.provider,
             isAppleMusicSignedIn: AppleMusicAuth.shared.isLoggedIn,
-            sourcePreference: SettingsManager.shared.sourcePreference
+            sourcePreference: SettingsManager.shared.sourcePreference,
+            hasEnabledCustomSources: !CustomSourceStore.shared.enabledSources.isEmpty
         )
     }
 
@@ -1525,7 +1526,7 @@ final class PlayerService: ObservableObject {
             }
             if update.isPreview && !self.isTrial {
                 self.isTrial = true
-                ToastCenter.shared.show(String(localized: "Apple Music 当前仅可试听 30 秒（可能因订阅未生效或地区版权限制）"))
+                ToastCenter.shared.show(update.previewDiagnostic ?? String(localized: "Apple Music 当前仅可试听 30 秒（可能因订阅未生效或地区版权限制）"))
             }
             if self.appleMusicWebLoaded {
                 self.isBuffering = update.state.isBuffering
@@ -1591,7 +1592,7 @@ final class PlayerService: ObservableObject {
             }
 
             if result.isPreview {
-                ToastCenter.shared.show(String(localized: "Apple Music 当前仅可试听 30 秒（可能因订阅未生效或地区版权限制）"))
+                ToastCenter.shared.show(result.previewDiagnostic ?? String(localized: "Apple Music 当前仅可试听 30 秒（可能因订阅未生效或地区版权限制）"))
             }
             scheduleLyricsResync()
             itemBecameReady(generation: generation)

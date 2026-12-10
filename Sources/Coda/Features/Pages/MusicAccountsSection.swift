@@ -103,12 +103,9 @@ struct MusicAccountsSection: View {
         Section {
             if !isReordering {
                 Button {
-                    // Scanning adds the account to the list; the enabled ones stay as they are.
-                    // The sheet switches platforms itself; start on the first one not signed in yet.
-                    let signedIn = Set(manager.accounts.map(\.provider))
-                    presentation.addingProvider = aggregate.order.first { !signedIn.contains($0) } ?? aggregate.order.first ?? .netease
+                    presentation.addingProvider = .appleMusic
                 } label: {
-                    actionLabel("登录账号", systemImage: "person.badge.plus")
+                    actionLabel("登录 Apple Music", systemImage: "person.badge.plus")
                 }
                 .modifier(AccountActionStyle())
                 .disabled(manager.isSwitching)
@@ -139,7 +136,7 @@ struct MusicAccountsSection: View {
             }
             if manager.isSwitching { ProgressView("正在更新账号…") }
         } footer: {
-            Text("轻点卡片启用或关闭平台：已登录的平台聚合歌单与首页推荐，未登录的平台以游客身份聚合推荐与探索；搜索始终包含全部平台，无需登录。平台顺序决定首页卡片和音乐库歌单的顺序；播放歌曲时优先使用排在前面、有这首歌的平台。\(Self.reorderHint)每个平台同时启用一个账号，\(Self.menuHint)可移除账号。")
+            Text("轻点卡片启用或关闭平台：已登录的 Apple Music 聚合个人资料库、歌单与完整曲目播放，未登录的平台以游客身份浏览推荐与探索。平台顺序决定首页卡片和音乐库歌单的顺序；播放歌曲时优先使用排在前面、有这首歌的平台。\(Self.reorderHint)\(Self.menuHint)可重新登录或移除账号。")
         }
     }
 
@@ -182,6 +179,9 @@ struct MusicAccountsSection: View {
         return cardButton(identity, isOn: isOn, entry: entry) { toggle(item) }
             .contextMenu(isReordering ? nil : ContextMenu {
                 Button(isOn ? "关闭账号" : "启用账号", systemImage: isOn ? "minus" : "checkmark") { toggle(item) }
+                if item.provider == .appleMusic {
+                    Button("重新网页登录", systemImage: "globe") { presentation.addingProvider = .appleMusic }
+                }
                 moveButtons(item.provider)
                 Button("移除账号", systemImage: "minus.circle", role: .destructive) { presentation.pendingRemoval = item }
             })
@@ -196,12 +196,13 @@ struct MusicAccountsSection: View {
         return cardButton(.guest(provider), isOn: isOn, entry: entry) { aggregate.toggleGuest(provider) }
             .contextMenu(isReordering ? nil : ContextMenu {
                 Button(isOn ? "关闭平台" : "启用平台", systemImage: isOn ? "minus" : "checkmark") { aggregate.toggleGuest(provider) }
-                Button("登录\(provider.name)", systemImage: "person.badge.plus") { presentation.addingProvider = provider }
+                if provider == .appleMusic {
+                    Button("登录 Apple Music", systemImage: "person.badge.plus") { presentation.addingProvider = .appleMusic }
+                }
                 moveButtons(provider)
             })
             .accessibilityValue(isOn ? "已启用" : "已关闭")
             .accessibilityHint(isReordering ? "使用操作调整顺序" : isOn ? "轻点关闭此平台" : "轻点以游客身份启用此平台")
-            .accessibilityAction(named: "登录\(provider.name)") { presentation.addingProvider = provider }
     }
 
     /// While reordering, a tap does nothing and a drag anywhere on the card moves it.
@@ -404,24 +405,21 @@ struct MusicAccountsPresenter: ViewModifier {
     }
 }
 
-/// One QR login for every platform: a switcher on top, the selected platform's code below.
+/// Apple Music sign-in sheet.
 struct LoginSheet: View {
-    /// Set when adding an account from account management: scan for this platform without switching to it.
+    /// Kept for call-site compatibility; login always signs in to Apple Music.
     var addingProvider: MusicProvider? = nil
-    @EnvironmentObject private var account: AccountStore
     // Shared instance: the macOS Settings scene presents this sheet outside the main window's environment.
     @ObservedObject private var toasts = ToastCenter.shared
     @Environment(\.dismiss) private var dismiss
     @State private var isBusy = false
 
-    private var addsAccount: Bool { addingProvider != nil }
-
     var body: some View {
         VStack(spacing: Theme.Spacing.section) {
-            Text(addsAccount ? "添加音乐平台账号" : "登录音乐平台")
+            Text("登录 Apple Music")
                 .font(Theme.Typography.sectionTitle)
                 .padding(.top, Theme.Spacing.section)
-            PlatformLoginPanel(initialProvider: addingProvider ?? account.provider, addsAccount: addsAccount, isBusy: $isBusy)
+            PlatformLoginPanel(initialProvider: .appleMusic, addsAccount: false, isBusy: $isBusy)
             Button("取消") { dismiss() }
                 .buttonStyle(.plain).font(Theme.Typography.caption).foregroundStyle(.secondary)
                 .padding(.bottom, Theme.Spacing.section).disabled(isBusy)
@@ -434,67 +432,15 @@ struct LoginSheet: View {
     }
 }
 
-/// The platform switcher and the selected platform's QR, shared by the login sheet and onboarding.
+/// Login panel shared by the login sheet and onboarding (Apple Music web login only).
 struct PlatformLoginPanel: View {
-    let initialProvider: MusicProvider
-    var addsAccount: Bool
+    var initialProvider: MusicProvider = .appleMusic
+    var addsAccount: Bool = false
     @Binding var isBusy: Bool
     /// Called once the account is saved; nil dismisses the presenting sheet.
     var onDone: (() -> Void)? = nil
-    @State private var selection: MusicProvider?
-
-    private var provider: MusicProvider { selection ?? initialProvider }
 
     var body: some View {
-        VStack(spacing: Theme.Spacing.section) {
-            switcher
-            Group {
-                if provider == .netease { NeteaseLoginSheet(addsAccount: addsAccount, isBusy: $isBusy, onDone: onDone) }
-                else if provider == .appleMusic { AppleMusicLoginPanel(addsAccount: addsAccount, isBusy: $isBusy, onDone: onDone) }
-                else { PlatformLoginSheet(provider: provider, addsAccount: addsAccount, isBusy: $isBusy, onDone: onDone) }
-            }
-            // A fresh view per platform, so leaving one cancels its QR and polling.
-            .id(provider)
-        }
-    }
-
-    private var switcher: some View {
-        HStack(spacing: 4) {
-            ForEach(MusicProvider.allCases) { item in
-                let selected = item == provider
-                Button {
-                    guard item != provider else { return }
-                    isBusy = false
-                    selection = item
-                } label: {
-                    VStack(spacing: 4) {
-                        PlatformMark(provider: item, size: 22)
-                        Text(Self.shortName(item)).font(.caption2.weight(selected ? .semibold : .regular)).lineLimit(1)
-                    }
-                    .foregroundStyle(selected ? Theme.accent : .secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(selected ? Theme.accent.opacity(0.12) : .clear))
-                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(item.name)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
-        .padding(.horizontal)
-        .disabled(isBusy)
-    }
-
-    private static func shortName(_ provider: MusicProvider) -> String {
-        switch provider {
-        case .netease: return "网易云"
-        case .qq: return "QQ 音乐"
-        case .kugou: return "酷狗"
-        case .qishui: return "汽水"
-        case .bodian: return "波点"
-        case .appleMusic: return "Apple"
-        }
+        AppleMusicLoginPanel(addsAccount: false, isBusy: $isBusy, onDone: onDone)
     }
 }
