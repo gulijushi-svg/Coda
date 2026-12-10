@@ -30,6 +30,7 @@ final class AutoSourcePreference {
         }
         guard SettingsManager.shared.autoPreferSource, let trackID, trackID != evaluatedTrackID,
               served != nil, let track = player.currentTrack, track.id == trackID,
+              !Self.shouldSkipAutoPreference(for: track, isTrial: player.isTrial),
               player.currentUnblockSourceID == nil, !player.playsDownloadedCopy,
               DownloadManager.shared.network.connected, CustomSourceStore.shared.hasEnabledSources else { return }
         let official = Self.officialRank(served: served, trial: player.isTrial)
@@ -40,6 +41,7 @@ final class AutoSourcePreference {
             let search = DownloadSourceSearch(track: track, firstFoundOnly: true)
             await search.run()
             guard !Task.isCancelled, let player, player.currentTrack?.id == trackID,
+                  !Self.shouldSkipAutoPreference(for: track, isTrial: player.isTrial),
                   player.currentUnblockSourceID == nil, !player.playsDownloadedCopy,
                   let best = search.best,
                   DownloadSourceSearch.rank(best.found.quality) > Self.officialRank(served: player.servedQuality,
@@ -47,6 +49,12 @@ final class AutoSourcePreference {
             else { return }
             await player.switchSource(to: .custom(best.pin))
         }
+    }
+
+    /// Full-length signed-in Apple Music playback stays on Apple Music's own engine
+    /// unless the listener manually picks a custom source in `PlaybackSourcePicker`.
+    static func shouldSkipAutoPreference(for track: Track, isTrial: Bool) -> Bool {
+        track.platformSong?.source == .appleMusic && !isTrial
     }
 
     /// A preview counts as nothing to keep.

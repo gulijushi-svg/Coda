@@ -220,6 +220,20 @@ final class NowPlayingManager {
         MPNowPlayingInfoCenter.default().playbackState = rate > 0 ? .playing : .paused
     }
 
+    /// Re-applies Coda's Now Playing metadata (e.g., after an embedded `WKWebView`
+    /// media element starts and briefly claims system Now Playing) without
+    /// canceling in-flight artwork loads.
+    func reassert(duration: TimeInterval? = nil, elapsed: TimeInterval, rate: Double) {
+        guard !info.isEmpty else { return }
+        if let duration, duration.isFinite, duration > 0 {
+            info[MPMediaItemPropertyPlaybackDuration] = duration
+        }
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
+        info[MPNowPlayingInfoPropertyPlaybackRate] = rate
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        MPNowPlayingInfoCenter.default().playbackState = rate > 0 ? .playing : .paused
+    }
+
     func clear() {
         artworkTask?.cancel()
         artworkTask = nil

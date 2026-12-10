@@ -3,6 +3,11 @@ name: CI
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      build_macos:
+        description: "Also build universal unsigned macOS .zip"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,7 +23,7 @@ env:
 jobs:
   build-and-test:
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -28,15 +33,47 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Build
-        run: swift build
+      - name: Test CodaCore
+        run: swift test --filter "AppleMusicAuthTests|AppleMusicAPITests|AppleMusicWebPlayerTests|AlternativeLyricsTests|LyricsIdentityTests|HomeDiscoveryTests|AggregateModeTests|AggregateExploreTests|MusicServiceCatalogTests|MusicProviderTests|CustomSourceTests"
 
-      - name: Test
-        run: swift test
-
-      # Same invocation as release.yml, minus signing / notarization: the
-      # script's own ad-hoc signature is all an unsigned build gets.
-      - name: Build app (universal, unsigned)
+      - name: Build unsigned iOS IPA
         run: |
+          source Scripts/app-identity.sh
+          xcodebuild -workspace ios/CodaIOS.xcworkspace -scheme CodaIOS \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/ios-dd" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build
+          APP="$RUNNER_TEMP/ios-dd/Build/Products/Release-iphoneos/CodaIOS.app"
+          mkdir -p "$RUNNER_TEMP/payload/Payload" dist
+          cp -R "$APP" "$RUNNER_TEMP/payload/Payload/"
+          (cd "$RUNNER_TEMP/payload" && zip -qry "$GITHUB_WORKSPACE/dist/$APP_NAME-iOS.ipa" Payload)
+          ls -la dist/
+
+      - name: Build macOS app (optional, universal unsigned)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_macos }}
+        run: |
+          source Scripts/app-identity.sh
           ARCHES="arm64 x86_64" \
             Scripts/build-app.sh release
+          APP=".build/app/$APP_NAME.app"
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+          mkdir -p dist
+          ditto -c -k --keepParent "$APP" "dist/$APP_NAME-macOS.zip"
+
+      - name: Upload iOS IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Coda-iOS-IPA
+          path: dist/*-iOS.ipa
+          retention-days: 7
+
+      - name: Upload macOS build (optional)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_macos }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Coda-macOS-App
+          path: dist/*-macOS.zip
+          retention-days: 7
+

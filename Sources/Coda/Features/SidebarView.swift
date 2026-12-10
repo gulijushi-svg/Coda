@@ -571,7 +571,7 @@ struct AccountDetailsView: View {
                 #if os(iOS)
                 ProfileDetailPage(usesArtworkBackdrop: true) {
                     PlaylistDetailHero(artworkURL: nil, title: String(localized: "音乐库"),
-                                           subtitle: String(localized: "登录\(account.provider.name)"), avatarURL: nil,
+                                           subtitle: String(localized: "登录 Apple Music"), avatarURL: nil,
                                            metadataText: String(localized: "同步我喜欢的音乐、歌单与收藏"),
                                            circularArtwork: true, showsAvatar: false) {
                         profileActions
@@ -589,7 +589,7 @@ struct AccountDetailsView: View {
                         Button("前往设置启用账号") { openDestination(.sidebar(.settings)) }
                             .buttonStyle(.borderedProminent)
                     } else {
-                        Button("登录\(account.provider.name)", action: openLogin)
+                        Button("登录 Apple Music", action: openLogin)
                             .buttonStyle(.borderedProminent)
                     }
                     if account.provider.supports(.accountSync) { SyncedLoginButtons() }
@@ -628,7 +628,7 @@ struct AccountDetailsView: View {
     private var libraryHeader: some View {
         LibraryAccountHeader(
             entries: libraryEntries,
-            loginProvider: account.provider,
+            loginProvider: .appleMusic,
             hasCloud: aggregate.hasCloud,
             onLogin: openLogin,
             onCloud: { openDestination(.cloud) },

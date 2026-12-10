@@ -315,7 +315,7 @@ final class AggregateHomeModel: ObservableObject {
             }
         }
         switch provider {
-        case .netease, .qq, .kugou, .bodian:
+        case .netease, .qq, .kugou, .bodian, .appleMusic:
             if home.daily.isEmpty, home.awaitsDaily {
                 slots.append(.placeholder(id: "daily:\(home.id)"))
             } else if !home.daily.isEmpty {

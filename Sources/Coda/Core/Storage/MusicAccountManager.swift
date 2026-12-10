@@ -63,8 +63,12 @@ final class MusicAccountManager: ObservableObject {
             case .bodian:
                 status = item.credentials["userid"] == item.userID
                     ? try await BodianMusicAPI.shared.validity(credentials: item.credentials) : .invalid
+            case .appleMusic:
+                status = item.credentials["userid"] == item.userID
+                    ? await AppleMusicAuth.shared.validity(credentials: item.credentials) : .invalid
             }
         } catch QishuiError.expiredLogin { status = .invalid }
+        catch AppleMusicError.authRequired { status = .invalid }
         catch NeteaseAPIError.needLogin { status = .invalid }
         catch is CancellationError { return }
         catch let error as URLError where error.code == .cancelled { return }
@@ -89,6 +93,7 @@ final class MusicAccountManager: ObservableObject {
         case .qishui: uid = QishuiMusicAPI.shared.userID
         case .bodian: uid = BodianMusicAPI.shared.userID
         case .kugou: uid = KugouMusicAuth.shared.userId
+        case .appleMusic: uid = AppleMusicAuth.shared.userID
         }
         return "\(account.provider.rawValue):\(uid)"
     }
@@ -102,6 +107,7 @@ final class MusicAccountManager: ObservableObject {
         case .qishui: credentials = QishuiMusicAPI.shared.credentials
         case .bodian: credentials = BodianMusicAPI.shared.credentials
         case .kugou: credentials = KugouMusicAuth.shared.exportedCredentials
+        case .appleMusic: credentials = AppleMusicAuth.shared.credentials
         }
         var item = MusicAccount(id: id, provider: account.provider, userID: String(id.dropFirst(account.provider.rawValue.count + 1)), nickname: profile.nickname, credentials: credentials)
         let existing = accounts.first { $0.id == id }
@@ -168,6 +174,8 @@ final class MusicAccountManager: ObservableObject {
             case .kugou:
                 let uid = (item.credentials["userid"] ?? item.credentials["user_id"] ?? "").filter(\.isNumber)
                 guard uid == item.userID, item.credentials["token"]?.isEmpty == false else { throw TransferError.invalid }
+            case .appleMusic:
+                guard item.credentials["userid"] == item.userID, AppleMusicAuth.validSession(item.credentials) else { throw TransferError.invalid }
             }
         }
         // Capture current credentials in the same write so a storage failure is atomic.
@@ -220,6 +228,8 @@ final class MusicAccountManager: ObservableObject {
                 membership = try await KugouMusicAPI.shared.membershipStatus(credentials: item.credentials)
             case .bodian:
                 membership = try await BodianMusicAPI.shared.membership(credentials: item.credentials)
+            case .appleMusic:
+                membership = try await AppleMusicAuth.shared.membership(credentials: item.credentials)
             }
             guard !Task.isCancelled,
                   let index = accounts.firstIndex(where: { $0.id == item.id && $0.credentials == item.credentials }) else { return }
@@ -287,6 +297,7 @@ final class MusicAccountManager: ObservableObject {
         case .qishui: try QishuiMusicAPI.shared.restore(item.credentials)
         case .bodian: try BodianMusicAPI.shared.restore(item.credentials)
         case .kugou: KugouMusicAuth.shared.restore(item.credentials)
+        case .appleMusic: try AppleMusicAuth.shared.restore(item.credentials)
         }
     }
 
@@ -303,6 +314,7 @@ final class MusicAccountManager: ObservableObject {
         case .qishui: userID = QishuiMusicAPI.shared.userID
         case .bodian: userID = BodianMusicAPI.shared.userID
         case .kugou: userID = KugouMusicAuth.shared.userId
+        case .appleMusic: userID = AppleMusicAuth.shared.userID
         }
         return userID.isEmpty ? nil : userID
     }
@@ -328,6 +340,7 @@ final class MusicAccountManager: ObservableObject {
         case .qishui: credentials = QishuiMusicAPI.shared.credentials
         case .bodian: credentials = BodianMusicAPI.shared.credentials
         case .kugou: credentials = KugouMusicAuth.shared.exportedCredentials
+        case .appleMusic: credentials = AppleMusicAuth.shared.credentials
         }
         guard accounts[index].credentials != credentials else { return }
         var next = accounts
@@ -343,6 +356,8 @@ final class MusicAccountManager: ObservableObject {
             guard QishuiMusicAPI.string(verified["id"]) == credentials["userid"] else { throw QishuiError.expiredLogin }
         } else if provider == .bodian {
             guard try await BodianMusicAPI.shared.validity(credentials: credentials) == .valid else { throw BodianError.authRequired }
+        } else if provider == .appleMusic {
+            guard AppleMusicAuth.validSession(credentials) else { throw AppleMusicError.authRequired }
         }
         try Task.checkCancellation()
         try rememberCurrent()
@@ -354,12 +369,14 @@ final class MusicAccountManager: ObservableObject {
         } else { userID = credentials["userid"] ?? "" }
         guard !userID.isEmpty else { throw MusicProviderError.missingTrack }
         let id = "\(provider.rawValue):\(userID)"
-        let item = MusicAccount(id: id, provider: provider, userID: userID, nickname: nickname, credentials: credentials)
+        var item = MusicAccount(id: id, provider: provider, userID: userID, nickname: nickname, credentials: credentials)
+        if let avatar = credentials["avatar"], !avatar.isEmpty { item.avatarURL = avatar }
         var next = accounts.filter { $0.id != id }; next.append(item)
         try persist(next)
         if provider == .qq { QQMusicAuth.shared.importCookies(credentials, nickname: nickname) }
         else if provider == .qishui { try QishuiMusicAPI.shared.restore(credentials) }
         else if provider == .bodian { try BodianMusicAPI.shared.restore(credentials) }
+        else if provider == .appleMusic { try AppleMusicAuth.shared.restore(credentials) }
         else { KugouMusicAuth.shared.restore(credentials) }
         AggregateMode.shared.setEnabled(true, provider: provider)
         await activate(provider)
@@ -400,6 +417,10 @@ final class MusicAccountManager: ObservableObject {
             guard try await BodianMusicAPI.shared.validity(credentials: credentials) == .valid else { throw BodianError.authRequired }
             userID = credentials["userid"] ?? ""
             avatar = credentials["avatar"]
+        case .appleMusic:
+            guard AppleMusicAuth.validSession(credentials) else { throw AppleMusicError.authRequired }
+            userID = credentials["userid"] ?? ""
+            avatar = credentials["avatar"]
         }
         try Task.checkCancellation()
         guard !userID.isEmpty, userID != "0" else { throw MusicProviderError.missingTrack }
@@ -411,6 +432,9 @@ final class MusicAccountManager: ObservableObject {
         item.avatarURL = avatar.flatMap { $0.isEmpty ? nil : $0 } ?? existing?.avatarURL
         var next = accounts.filter { $0.id != id }; next.append(item)
         try persist(next)
+        if provider == .appleMusic {
+            try AppleMusicAuth.shared.restore(credentials)
+        }
         let account = AccountStore.shared
         // A platform's first account is used right away; with no base session it also becomes the base.
         if !next.contains(where: { $0.provider == provider && $0.id != id }) {
@@ -453,6 +477,7 @@ final class MusicAccountManager: ObservableObject {
         case .qishui: try QishuiMusicAPI.shared.logout()
         case .bodian: try BodianMusicAPI.shared.logout()
         case .kugou: KugouMusicAuth.shared.logout()
+        case .appleMusic: try AppleMusicAuth.shared.logout()
         }
     }
 }

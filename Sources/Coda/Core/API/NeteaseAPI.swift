@@ -167,6 +167,7 @@ enum NeteaseAPI {
         if MusicProviderContext.shared.current == .qq { return try await PlatformMusicAPI.shared.likedQQAlbums() }
         if MusicProviderContext.shared.current == .qishui { return try await PlatformMusicAPI.shared.qishuiLikedAlbums() }
         if MusicProviderContext.shared.current == .bodian { return try await PlatformMusicAPI.shared.bodianCollectedAlbums() }
+        if MusicProviderContext.shared.current == .appleMusic { return try await PlatformMusicAPI.shared.appleMusicLibraryAlbums() }
         if MusicProviderContext.shared.current != .netease { return [] }
         try MusicProviderContext.shared.requireNetease()
         return try await sublist("/album/sublist", limit: limit, offset: offset)
@@ -177,6 +178,7 @@ enum NeteaseAPI {
         if MusicProviderContext.shared.current == .qishui { return try await PlatformMusicAPI.shared.qishuiFollowedArtists() }
         if MusicProviderContext.shared.current == .kugou { return try await PlatformMusicAPI.shared.followedKugouArtists() }
         if MusicProviderContext.shared.current == .bodian { return try await PlatformMusicAPI.shared.bodianFollowedArtists() }
+        if MusicProviderContext.shared.current == .appleMusic { return try await PlatformMusicAPI.shared.appleMusicLibraryArtists() }
         if MusicProviderContext.shared.current != .netease { return [] }
         try MusicProviderContext.shared.requireNetease()
         return try await sublist("/artist/sublist", limit: limit, offset: offset)
@@ -621,6 +623,7 @@ enum NeteaseAPI {
         if MusicProviderContext.shared.current == .qq { return try await PlatformMusicAPI.shared.createQQPlaylist(name: name, isPrivate: isPrivate) }
         if MusicProviderContext.shared.current == .qishui { return try await PlatformMusicAPI.shared.createQishuiPlaylist(name: name, isPrivate: isPrivate) }
         if MusicProviderContext.shared.current == .bodian { return try await PlatformMusicAPI.shared.createBodianPlaylist(name: name, isPrivate: isPrivate) }
+        if MusicProviderContext.shared.current == .appleMusic { return try await PlatformMusicAPI.shared.createAppleMusicPlaylist(name: name) }
         try MusicProviderContext.shared.requireNetease()
         let result = try await eapi(PlaylistCreateResponse.self, "/playlist/create",
                         ["name": name, "privacy": isPrivate ? 10 : 0, "type": "NORMAL"]).id
@@ -654,6 +657,7 @@ enum NeteaseAPI {
         if MusicProviderContext.shared.current == .qq { try await PlatformMusicAPI.shared.subscribeQQPlaylist(id: id, subscribe: subscribe); return }
         if MusicProviderContext.shared.current == .qishui { try await PlatformMusicAPI.shared.setQishuiCollection(.playlist, id: id, saved: subscribe); return }
         if MusicProviderContext.shared.current == .bodian { try await PlatformMusicAPI.shared.setBodianCollection(.playlist, id: id, saved: subscribe); return }
+        if MusicProviderContext.shared.current == .appleMusic { try await PlatformMusicAPI.shared.subscribeAppleMusicPlaylist(id: id, subscribe: subscribe); return }
         try MusicProviderContext.shared.requireNetease()
         guard id > 0 else { throw MusicProviderError.missingTrack }
         _ = try await eapi(CodeOnly.self, "/playlist/\(subscribe ? "subscribe" : "unsubscribe")", ["id": id])
@@ -678,6 +682,12 @@ enum NeteaseAPI {
         if MusicProviderContext.shared.current == .bodian {
             guard op == "add" || op == "del" else { throw MusicProviderError.unsupported }
             try await PlatformMusicAPI.shared.updateBodianPlaylistTracks(id: playlistID, trackIDs: trackIDs, adding: op == "add")
+            await MainActor.run { SidebarResources.libraryChanged() }
+            return
+        }
+        if MusicProviderContext.shared.current == .appleMusic {
+            guard op == "add" else { throw MusicProviderError.unsupported }
+            try await PlatformMusicAPI.shared.addAppleMusicPlaylistTracks(id: playlistID, trackIDs: trackIDs)
             await MainActor.run { SidebarResources.libraryChanged() }
             return
         }
@@ -1022,6 +1032,7 @@ enum NeteaseAPI {
     static func newAlbums(area: String = "ALL", limit: Int = 30, offset: Int = 0) async throws -> [AlbumSummary] {
         if MusicProviderContext.shared.current == .qq { return try await PlatformMusicAPI.shared.qqNewAlbums(limit: limit, offset: offset) }
         if MusicProviderContext.shared.current == .kugou { return try await PlatformMusicAPI.shared.kugouNewAlbums(limit: limit, offset: offset) }
+        if MusicProviderContext.shared.current == .appleMusic { return try await PlatformMusicAPI.shared.appleMusicNewAlbums(limit: limit, offset: offset) }
         try MusicProviderContext.shared.requireNetease()
         return try await eapi(NewAlbumsResponse.self, "/album/new",
                         ["area": area, "limit": limit, "offset": offset, "total": true]).albums
@@ -1054,6 +1065,7 @@ enum NeteaseAPI {
         if MusicProviderContext.shared.current == .qq { try await PlatformMusicAPI.shared.subscribeQQAlbum(id: id, subscribe: subscribe); return }
         if MusicProviderContext.shared.current == .qishui { try await PlatformMusicAPI.shared.setQishuiCollection(.album, id: id, saved: subscribe); return }
         if MusicProviderContext.shared.current == .bodian { try await PlatformMusicAPI.shared.setBodianCollection(.album, id: id, saved: subscribe); return }
+        if MusicProviderContext.shared.current == .appleMusic { try await PlatformMusicAPI.shared.subscribeAppleMusicAlbum(id: id, subscribe: subscribe); return }
         try MusicProviderContext.shared.requireNetease()
         guard id > 0 else { throw MusicProviderError.missingTrack }
         _ = try await eapi(CodeOnly.self, "/album/\(subscribe ? "sub" : "unsub")", ["id": id])

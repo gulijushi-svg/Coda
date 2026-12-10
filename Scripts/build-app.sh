@@ -113,7 +113,7 @@ if [ -d "$ICON_SOURCE" ]; then
   # Share the collection and player glyphs with the iPad app.
   SHARED_ASSETS="$BUILD_DIR/SharedAssets.xcassets"
   mkdir -p "$SHARED_ASSETS"
-  for asset in CollectionStar FavoriteHeart FavoriteHeartFilled HeartPulse PlaylistAddNetease PlaylistAddQQ PlaylistAddKugou PlaylistAddQishui PlaylistAddBodian PlaylistClose PlaylistConfirm LyricsLanguages LyricsRomaji LyricsTimingEarlier LyricsTimingReset LyricsTimingLater; do
+  for asset in CollectionStar FavoriteHeart FavoriteHeartFilled HeartPulse PlaylistAddNetease PlaylistAddQQ PlaylistAddKugou PlaylistAddQishui PlaylistAddBodian PlaylistAddAppleMusic PlaylistClose PlaylistConfirm LyricsLanguages LyricsRomaji LyricsTimingEarlier LyricsTimingReset LyricsTimingLater; do
     if [ -d "$ROOT/ios/CodaIOS/Assets.xcassets/$asset.imageset" ]; then
       cp -R "$ROOT/ios/CodaIOS/Assets.xcassets/$asset.imageset" "$SHARED_ASSETS/"
     fi

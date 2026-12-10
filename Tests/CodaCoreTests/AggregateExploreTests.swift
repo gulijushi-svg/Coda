@@ -20,7 +20,7 @@ import Testing
         func providers(_ title: String) -> [MusicProvider]? { all.first { $0.title == title }?.sources.map(\.provider) }
         #expect(Set(all.map(\.title)).count == all.count)
         #expect(all.first?.title == "推荐歌单")
-        #expect(providers("推荐歌单") == MusicProvider.allCases)
+        #expect(providers("推荐歌单") == MusicProvider.allCases.filter { $0.supports(.recommendedPlaylists) })
         #expect(providers("热门歌单") == [.netease, .kugou])
         #expect(providers("华语") == [.netease, .qq])
         #expect(providers("官方") == [.netease, .qq])

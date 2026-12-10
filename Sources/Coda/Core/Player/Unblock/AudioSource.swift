@@ -16,7 +16,7 @@ enum AudioSourceID: String, CaseIterable, Hashable, Sendable {
         case .qq: self = .qq
         case .kugou: self = .kugou
         case .qishui: self = .qishui
-        case .bodian: return nil
+        case .bodian, .appleMusic: return nil
         }
     }
 

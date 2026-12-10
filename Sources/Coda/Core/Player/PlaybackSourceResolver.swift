@@ -179,9 +179,11 @@ enum PlaybackSourceResolver {
             return Resolution(url: source.url, unblock: source,
                               attemptedSources: replacement.attemptedSources, failure: failure)
         }
-        // 第三方 with nothing from the scripts: a Qishui preview is still
-        // better than silence, matching the old Qishui fallback.
-        if preference == .thirdParty, isQishui {
+        // 第三方 with nothing from the scripts, or Apple Music with no full-length
+        // cross-platform/script match: an official preview is still better than
+        // silence, matching the Qishui fallback.
+        let isAppleMusic = track.platformSong?.source == .appleMusic
+        if (preference == .thirdParty && isQishui) || isAppleMusic {
             let official: Official
             if let known { official = known } else { official = await Self.official(track) }
             if let url = official.data?.url.flatMap({ track.playbackURL($0) }) {
@@ -249,10 +251,31 @@ enum PlaybackSourceResolver {
         cachedResolutions[track.id] = (resolution, resolutionKey, Date())
     }
 
+    /// Whether a track should play directly via `AppleMusicWebPlayer` (persistent hidden
+    /// `WKWebView` + MusicKit JS v3) instead of HTTP/preview or cross-platform resolution.
+    nonisolated static func shouldUseAppleMusicWebPlayer(
+        provider: MusicProvider,
+        isAppleMusicSignedIn: Bool,
+        sourcePreference: PlaybackSourcePreference,
+        hasEnabledCustomSources: Bool = false
+    ) -> Bool {
+        guard provider == .appleMusic, isAppleMusicSignedIn else { return false }
+        return sourcePreference != .thirdParty || !hasEnabledCustomSources
+    }
+
     /// Resolve the likely next track while the current one plays, so the
     /// switch only has to open the stream. Delayed a little so it does
     /// not compete with the current track's first buffering.
     static func prefetch(_ track: Track) {
+        if shouldUseAppleMusicWebPlayer(
+            provider: track.provider,
+            isAppleMusicSignedIn: AppleMusicAuth.shared.isLoggedIn,
+            sourcePreference: SettingsManager.shared.sourcePreference,
+            hasEnabledCustomSources: !CustomSourceStore.shared.enabledSources.isEmpty
+        ) {
+            AppleMusicWebPlayer.shared.warmUpIfSignedIn()
+            return
+        }
         guard cached(track) == nil, !prefetching.contains(track.id) else { return }
         prefetching.insert(track.id)
         Task { @MainActor in

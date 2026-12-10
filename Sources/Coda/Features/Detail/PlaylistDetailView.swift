@@ -418,7 +418,8 @@ struct PlaylistDetailView: View {
         provider.supports(.playlistSubscriptions) && account.isLoggedIn(on: provider) && !isOwnPlaylist && !PlatformMusicAPI.shared.isQQRadio(detail.id) &&
             (provider != .qishui || (detail.qishuiFeed == nil && detail.specialType != 5 &&
                 !PlatformMusicAPI.shared.isQishuiChart(detail.id))) &&
-            (provider != .bodian || PlatformMusicAPI.shared.isBodianCollectible(detail.id))
+            (provider != .bodian || PlatformMusicAPI.shared.isBodianCollectible(detail.id)) &&
+            (provider != .appleMusic || PlatformMusicAPI.shared.isAppleMusicCollectible(detail.id))
     }
 
     private func toggleSubscribe(_ detail: PlaylistDetail) {

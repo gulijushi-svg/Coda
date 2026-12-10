@@ -15,6 +15,7 @@ enum MusicMembership: String, Codable {
     case kugouVIP = "VIP会员"
     case kugouDeluxe = "豪华VIP"
     case kugouSuper = "超级VIP"
+    case appleMusicSubscriber = "Apple Music 订阅"
 
     var isMember: Bool { self != .unknown && self != .none }
 

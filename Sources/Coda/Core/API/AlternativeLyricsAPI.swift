@@ -4,13 +4,14 @@ import Foundation
 import zlib
 
 enum LyricsSource: String, CaseIterable, Identifiable {
-    case automatic, netease, qqMusic, kugou, qishui, bodian, lrclib
-    static let providers: [Self] = [.netease, .qqMusic, .kugou, .qishui, .bodian, .lrclib]
+    case automatic, netease, appleMusic, qqMusic, kugou, qishui, bodian, lrclib
+    static let providers: [Self] = [.netease, .appleMusic, .qqMusic, .kugou, .qishui, .bodian, .lrclib]
     var id: String { rawValue }
     var title: String {
         switch self {
         case .automatic: return "自动优选"
         case .netease: return "网易云音乐"
+        case .appleMusic: return "Apple Music"
         case .qqMusic: return "QQ 音乐"
         case .kugou: return "酷狗音乐"
         case .qishui: return "汽水音乐"
@@ -121,12 +122,48 @@ enum AlternativeLyricsAPI {
             return [LyricsCandidate(source: .netease, id: String(track.id), title: track.name,
                 artists: track.artists.map(\.name), album: track.album.name, duration: track.duration,
                 response: response, matchedByID: true)]
+        case .appleMusic: return try await appleMusic(track)
         case .qqMusic: return try await qqMusic(track)
         case .kugou: return try await kugou(track)
         case .qishui: return try await qishui(track)
         case .bodian: return try await bodian(track)
         case .lrclib: return try await lrclib(track)
         }
+    }
+
+    /// Apple Music serves official syllable-synced TTML lyrics (with optional Chinese translations
+    /// and romanizations) when signed in. Apple Music tracks query their catalog ID directly;
+    /// tracks from other platforms match via Apple Music catalog search.
+    private static func appleMusic(_ track: Track) async throws -> [LyricsCandidate] {
+        let api = await AppleMusicAPI.shared
+        guard await api.isLoggedIn else { return [] }
+        if let song = track.platformSong, song.source == .appleMusic {
+            let response = try await api.lyric(for: song)
+            guard response.nolyric != true else { return [] }
+            let id = song.appleMusic?.catalogID ?? song.appleMusic?.songID ?? String(track.id)
+            return [LyricsCandidate(source: .appleMusic, id: id, title: track.name,
+                artists: track.artists.map(\.name), album: track.album.name, duration: track.duration,
+                response: response, matchedByID: true)]
+        }
+
+        let keyword = ([track.name] + track.artists.prefix(1).map(\.name)).joined(separator: " ")
+        guard !keyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        let page = try await api.search(keyword: keyword, type: .songs, limit: 10, offset: 0)
+        let matches = await rankedHits(page.songs.filter { $0.appleMusic?.catalogID != nil }, track: track) {
+            ($0.name, $0.appleMusic?.artists?.map(\.name) ?? [$0.artists], $0.album, $0.duration)
+        }
+        var results: [LyricsCandidate] = []
+        for song in matches.prefix(3) {
+            try Task.checkCancellation()
+            guard let cid = song.appleMusic?.catalogID,
+                  let response = try? await api.lyric(catalogID: cid, storefront: song.appleMusic?.storefront),
+                  response.nolyric != true,
+                  let candidate = makeCandidate(source: .appleMusic, id: cid, title: song.name,
+                      artists: song.appleMusic?.artists?.map(\.name) ?? [song.artists], album: song.album,
+                      duration: song.duration, response: response, track: track) else { continue }
+            results.append(candidate)
+        }
+        return results
     }
 
     private static func qishui(_ track: Track) async throws -> [LyricsCandidate] {
