@@ -316,10 +316,19 @@ final class AppleMusicAuth {
         if persistsSession, !ProviderCredentialDefaults.shared.set(normalized, forKey: Self.credentialKey) {
             throw MusicProviderError.storage(ProviderCredentialDefaults.shared.lastError ?? -1)
         }
-        if credentials["userid"] != normalized["userid"] || credentials["media_user_token"] != normalized["media_user_token"] {
+        let sessionChanged = credentials["userid"] != normalized["userid"]
+            || credentials["media_user_token"] != normalized["media_user_token"]
+        let storefrontChanged = credentials["storefront"] != normalized["storefront"]
+        if sessionChanged {
             revision = UUID()
         }
         credentials = normalized
+        if persistsSession && (sessionChanged || storefrontChanged) {
+            AppleMusicWebPlayer.shared.handleActiveAccountChanged(
+                mediaUserToken: normalized["media_user_token"] ?? "",
+                storefront: normalized["storefront"]
+            )
+        }
     }
 
     func logout() throws {
@@ -331,6 +340,9 @@ final class AppleMusicAuth {
         }
         credentials = [:]
         revision = UUID()
+        if persistsSession {
+            AppleMusicWebPlayer.shared.handleLogout()
+        }
     }
 
     // MARK: - Verification & Authentication

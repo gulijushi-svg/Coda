@@ -34,7 +34,7 @@ jobs:
           swift --version
 
       - name: Test CodaCore
-        run: swift test --filter "AppleMusicAuthTests|AppleMusicAPITests|AlternativeLyricsTests|LyricsIdentityTests|HomeDiscoveryTests|AggregateModeTests|AggregateExploreTests|MusicServiceCatalogTests|MusicProviderTests|CustomSourceTests"
+        run: swift test --filter "AppleMusicAuthTests|AppleMusicAPITests|AppleMusicWebPlayerTests|AlternativeLyricsTests|LyricsIdentityTests|HomeDiscoveryTests|AggregateModeTests|AggregateExploreTests|MusicServiceCatalogTests|MusicProviderTests|CustomSourceTests"
 
       - name: Build unsigned iOS IPA
         run: |

@@ -251,10 +251,28 @@ enum PlaybackSourceResolver {
         cachedResolutions[track.id] = (resolution, resolutionKey, Date())
     }
 
+    /// Whether a track should play directly via `AppleMusicWebPlayer` (persistent hidden
+    /// `WKWebView` + MusicKit JS v3) instead of HTTP/preview or cross-platform resolution.
+    nonisolated static func shouldUseAppleMusicWebPlayer(
+        provider: MusicProvider,
+        isAppleMusicSignedIn: Bool,
+        sourcePreference: PlaybackSourcePreference
+    ) -> Bool {
+        provider == .appleMusic && isAppleMusicSignedIn && sourcePreference != .thirdParty
+    }
+
     /// Resolve the likely next track while the current one plays, so the
     /// switch only has to open the stream. Delayed a little so it does
     /// not compete with the current track's first buffering.
     static func prefetch(_ track: Track) {
+        if shouldUseAppleMusicWebPlayer(
+            provider: track.provider,
+            isAppleMusicSignedIn: AppleMusicAuth.shared.isLoggedIn,
+            sourcePreference: SettingsManager.shared.sourcePreference
+        ) {
+            AppleMusicWebPlayer.shared.warmUpIfSignedIn()
+            return
+        }
         guard cached(track) == nil, !prefetching.contains(track.id) else { return }
         prefetching.insert(track.id)
         Task { @MainActor in

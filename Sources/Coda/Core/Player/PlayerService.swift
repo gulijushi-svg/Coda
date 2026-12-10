@@ -212,6 +212,7 @@ final class PlayerService: ObservableObject {
     @Published var volume: Float = 1 {
         didSet {
             engine.outputVolume = volume
+            AppleMusicWebPlayer.shared.setVolume(volume)
             UserDefaults.standard.set(volume, forKey: "player.volume")
         }
     }
@@ -265,6 +266,10 @@ final class PlayerService: ObservableObject {
     private var activeDeck: Deck = .a
     /// The active deck has a source loaded (file or progressive stream).
     private var deckLoaded = false
+    /// True when the active track is playing through `AppleMusicWebPlayer` (MusicKit JS v3).
+    private var usesAppleMusicWebPlayer = false
+    private var appleMusicWebLoaded = false
+    private var appleMusicNowPlayingRefresh: Task<Void, Never>?
     /// The loaded source is a complete local file, so the engine can seek
     /// sample-accurately and repeat-one can restart in place.
     private var hasLocalFile = false
@@ -282,6 +287,11 @@ final class PlayerService: ObservableObject {
     /// Falls back to `progress` whenever no deck is carrying a source, so a
     /// paused or unloaded player still reports where the playhead sits.
     var livePlaybackTime: TimeInterval {
+        if usesAppleMusicWebPlayer {
+            guard appleMusicWebLoaded else { return progress }
+            let t = AppleMusicWebPlayer.shared.currentPlaybackTime
+            return t.isFinite ? t : progress
+        }
         guard deckLoaded else { return progress }
         let t = engine.position(of: activeDeck)
         return t.isFinite ? t : progress
@@ -445,6 +455,20 @@ final class PlayerService: ObservableObject {
                 // with the mode off it is one optional test, and with it on
                 // there is no second timer to own.
                 self.updateAutoMixPick()
+                if self.usesAppleMusicWebPlayer {
+                    guard self.isPlaying, self.appleMusicWebLoaded, !self.isScrubbing else { return }
+                    let seconds = AppleMusicWebPlayer.shared.currentPlaybackTime
+                    guard seconds.isFinite else { return }
+                    self.samplePlaybackReporting(position: seconds, advancing: !self.isBuffering)
+                    if abs(seconds - self.progress) > 0.45 {
+                        self.progress = seconds
+                        NowPlayingManager.shared.updateElapsed(seconds, rate: 1)
+                    }
+                    if self.lastPlaybackCheckpoint.duration(to: .now) >= .seconds(20) {
+                        self.persistState()
+                    }
+                    return
+                }
                 guard self.isPlaying, self.deckLoaded, !self.isScrubbing else { return }
                 let seconds = self.engine.position(of: self.activeDeck)
                 guard seconds.isFinite else { return }
@@ -577,12 +601,21 @@ final class PlayerService: ObservableObject {
         isLoadingQishuiFeed = false
     }
 
+    private func shouldUseAppleMusicWebPlayer(for track: Track) -> Bool {
+        PlaybackSourceResolver.shouldUseAppleMusicWebPlayer(
+            provider: track.provider,
+            isAppleMusicSignedIn: AppleMusicAuth.shared.isLoggedIn,
+            sourcePreference: SettingsManager.shared.sourcePreference
+        )
+    }
+
     /// Songs play from the highest-ranked platform in account management that
-    /// has them. Continuous recommendations, offline playback and downloaded
-    /// songs keep their own platform.
+    /// has them. Continuous recommendations, offline playback, downloaded songs,
+    /// and signed-in Apple Music tracks keep their own platform.
     private func prefersRankedPlatform(for track: Track) -> Bool {
         !isFMMode && source.qishuiFeed == nil && networkState.connected
             && !DownloadManager.shared.isDownloaded(trackID: track.id)
+            && !shouldUseAppleMusicWebPlayer(for: track)
     }
 
     /// Plays the ranked platform's version in place of the song, before any of it was heard.
@@ -644,6 +677,24 @@ final class PlayerService: ObservableObject {
         if isPlaying {
             pause()
             return
+        } else if usesAppleMusicWebPlayer {
+            guard appleMusicWebLoaded else {
+                startPlaying(track, resumeAt: progress, followsPlatformOrder: false)
+                return
+            }
+            let generation = resolveGeneration
+            isPlaying = true
+            scrobbleStartIfNeeded(track)
+            NowPlayingManager.shared.updateElapsed(progress, rate: 1)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let resumed = await AppleMusicWebPlayer.shared.resume()
+                guard !resumed, self.resolveGeneration == generation,
+                      self.usesAppleMusicWebPlayer, self.isPlaying,
+                      self.currentTrack?.id == track.id else { return }
+                self.startPlaying(track, resumeAt: self.progress, followsPlatformOrder: false)
+            }
+            return
         } else if !deckLoaded {
             // Restored session: re-resolve the source.
             startPlaying(track, resumeAt: progress, followsPlatformOrder: false)
@@ -665,6 +716,8 @@ final class PlayerService: ObservableObject {
     func pause() {
         fmLoadID = nil
         cancelQishuiFeedLoad()
+        appleMusicNowPlayingRefresh?.cancel()
+        appleMusicNowPlayingRefresh = nil
         if let resolution = trackResolution, resolution.generation == resolveGeneration {
             resolveGeneration += 1
             resolution.task.cancel()
@@ -672,8 +725,12 @@ final class PlayerService: ObservableObject {
             stopForOffline()
             isBuffering = false
         }
-        engine.pause()
-        enginePaused = true
+        if usesAppleMusicWebPlayer {
+            AppleMusicWebPlayer.shared.pause()
+        } else {
+            engine.pause()
+            enginePaused = true
+        }
         isPlaying = false
         AudioSpectrum.shared.reset()
         NowPlayingManager.shared.updateElapsed(progress, rate: 0)
@@ -723,14 +780,25 @@ final class PlayerService: ObservableObject {
     private func updateLyricsCursor(at seconds: TimeInterval, wordByWord: Bool? = nil,
                                     playbackRate: Double? = nil) {
         let wordTimed = (wordByWord ?? SettingsManager.shared.verbatimLyrics) && lyricsHaveWordTiming
+        let defaultRate = usesAppleMusicWebPlayer
+            ? (isPlaying && !isBuffering ? 1.0 : 0.0)
+            : engine.playbackSample(of: activeDeck).rate
         // Line lyrics lead by 0.2s. Authored word timing uses its original timestamps.
         lyricsCursor.synchronize(lyrics: lyrics, revision: lyricsRevision, at: seconds, playing: isPlaying && !isBuffering,
-            rate: playbackRate ?? engine.playbackSample(of: activeDeck).rate,
+            rate: playbackRate ?? defaultRate,
             duration: duration, advanceTime: wordTimed ? 0 : 0.2, timeOffset: lyricsTimeOffset)
     }
 
     private func sampleLyricsClock() {
-        guard deckLoaded, !isScrubbing else { return }
+        guard !isScrubbing else { return }
+        if usesAppleMusicWebPlayer {
+            guard appleMusicWebLoaded else { return }
+            let pos = AppleMusicWebPlayer.shared.currentPlaybackTime
+            guard pos.isFinite else { return }
+            updateLyricsCursor(at: pos, playbackRate: isPlaying && !isBuffering ? 1.0 : 0.0)
+            return
+        }
+        guard deckLoaded else { return }
         let sample = engine.playbackSample(of: activeDeck)
         updateLyricsCursor(at: sample.position, playbackRate: sample.rate)
     }
@@ -744,7 +812,8 @@ final class PlayerService: ObservableObject {
             let deadline = ContinuousClock.now + .seconds(20)
             while ContinuousClock.now < deadline {
                 guard !Task.isCancelled, let self else { return }
-                if self.deckLoaded, !self.isBuffering, !self.isScrubbing { break }
+                let loaded = self.usesAppleMusicWebPlayer ? self.appleMusicWebLoaded : self.deckLoaded
+                if loaded, !self.isBuffering, !self.isScrubbing { break }
                 try? await Task.sleep(for: .milliseconds(50))
             }
             for (index, delay) in [0, 400, 1200, 3000].enumerated() {
@@ -756,14 +825,25 @@ final class PlayerService: ObservableObject {
     }
 
     private func resyncLyricsToPlayback(force: Bool) {
-        guard deckLoaded, !isBuffering, !isScrubbing else { return }
-        let sample = engine.playbackSample(of: activeDeck)
-        guard sample.position.isFinite else { return }
-        let drift = abs(lyricsCursor.playbackTime - lyricsTimeOffset - sample.position)
-        updateLyricsCursor(at: sample.position, playbackRate: sample.rate)
+        guard !isBuffering, !isScrubbing else { return }
+        let position: TimeInterval
+        let rate: Double
+        if usesAppleMusicWebPlayer {
+            guard appleMusicWebLoaded else { return }
+            position = AppleMusicWebPlayer.shared.currentPlaybackTime
+            rate = isPlaying ? 1.0 : 0.0
+        } else {
+            guard deckLoaded else { return }
+            let sample = engine.playbackSample(of: activeDeck)
+            position = sample.position
+            rate = sample.rate
+        }
+        guard position.isFinite else { return }
+        let drift = abs(lyricsCursor.playbackTime - lyricsTimeOffset - position)
+        updateLyricsCursor(at: position, playbackRate: rate)
         if force || drift > 0.12 {
             lyricsCursor.seekRevision &+= 1
-            NowPlayingManager.shared.updateElapsed(sample.position, rate: sample.rate)
+            NowPlayingManager.shared.updateElapsed(position, rate: rate)
         }
     }
 
@@ -781,8 +861,19 @@ final class PlayerService: ObservableObject {
         qishuiFeedDrained = false
         cloudHistoryReporter.discontinuity()
         localHistory.discontinuity()
-        kugouReporter.willSeek(position: engine.position(of: activeDeck))
+        kugouReporter.willSeek(position: livePlaybackTime)
         let seconds = min(max(0, seconds), duration > 0 ? duration : max(0, seconds))
+        if usesAppleMusicWebPlayer {
+            scheduleLyricsResync()
+            progress = seconds
+            updateLyricsCursor(at: seconds)
+            lyricsCursor.seekRevision &+= 1
+            AppleMusicWebPlayer.shared.seek(to: seconds)
+            NowPlayingManager.shared.updateElapsed(seconds, rate: isPlaying ? 1 : 0)
+            persistState()
+            completion?()
+            return
+        }
         // An armed/overlapping hand-over is anchored to the old timeline —
         // cancel it, seek, then re-arm from the prefetched file.
         //
@@ -871,7 +962,7 @@ final class PlayerService: ObservableObject {
             ToastCenter.shared.show(choice == nil ? String(localized: "音质偏好已保存，联网播放时生效") : String(localized: "联网后才能切换音源"))
             return
         }
-        guard deckLoaded, !isBuffering else {
+        guard (deckLoaded || appleMusicWebLoaded), !isBuffering else {
             ToastCenter.shared.show(choice == nil ? String(localized: "音质偏好已保存，下次载入时生效") : String(localized: "请先播放这首歌，再切换音源"))
             return
         }
@@ -886,6 +977,54 @@ final class PlayerService: ObservableObject {
         defer {
             isSwitchingAudioQuality = false
             if generation == resolveGeneration, currentTrack?.id == track.id { schedulePrefetch() }
+        }
+        // Switching back to official Apple Music web playback from a custom/third-party source.
+        if track.platformSong?.source == .appleMusic, AppleMusicAuth.shared.isLoggedIn {
+            let wantsOfficialAppleMusic: Bool
+            if case .official = choice {
+                wantsOfficialAppleMusic = true
+            } else if choice == nil && currentUnblockSourceID == nil {
+                wantsOfficialAppleMusic = true
+            } else {
+                wantsOfficialAppleMusic = false
+            }
+            if wantsOfficialAppleMusic {
+                if usesAppleMusicWebPlayer && appleMusicWebLoaded && !isTrial {
+                    pinnedSource = nil
+                    return
+                }
+                let position = livePlaybackTime
+                let wasPlaying = isPlaying
+                disarmTransition()
+                prefetchTask?.cancel()
+                prefetchedNext = nil
+                engine.stop(deck: activeDeck)
+                engine.stop(deck: activeDeck.other)
+                deckFiles[activeDeck] = nil
+                deckFiles[activeDeck.other] = nil
+                releaseOfflineLease()
+                deckLoaded = false
+                hasLocalFile = false
+                enginePaused = false
+                currentCacheKey = nil
+                currentRemoteURL = nil
+                currentLocalURL = nil
+                resolveGeneration &+= 1
+                generation = resolveGeneration
+                isPlaying = wasPlaying
+                await playWithAppleMusicWebPlayer(track, generation: generation, resumeAt: position)
+                guard resolveGeneration == generation, currentTrack?.id == track.id else { return }
+                if !wasPlaying, usesAppleMusicWebPlayer {
+                    AppleMusicWebPlayer.shared.pause()
+                    isPlaying = false
+                    NowPlayingManager.shared.updateElapsed(position, rate: 0)
+                }
+                pinnedSource = nil
+                if choice != nil && appleMusicWebLoaded {
+                    ToastCenter.shared.show(PlaybackSourceChoice.switchedMessage(external: nil, served: .exhigh))
+                }
+                return
+            }
         }
         do {
             let url: URL
@@ -966,6 +1105,7 @@ final class PlayerService: ObservableObject {
             prefetchTask?.cancel()
             prefetchedNext = nil
             let fileDuration = try engine.loadFile(at: local, on: replacement, trimDB: 0)
+            stopAppleMusicWebPlayer()
             resolveGeneration &+= 1
             generation = resolveGeneration
             let oldDeck = activeDeck
@@ -1357,6 +1497,9 @@ final class PlayerService: ObservableObject {
 
         if sleepTimer.consumeEndOfCurrentTrack() {
             cancelQishuiFeedLoad()
+            if usesAppleMusicWebPlayer {
+                AppleMusicWebPlayer.shared.pause()
+            }
             // The deck has drained on its own — there is no hand-over, because
             // arming one is refused while this mode is on — so there is nothing
             // to pause in the engine. `enginePaused` stays false, which sends
@@ -1376,6 +1519,24 @@ final class PlayerService: ObservableObject {
         if repeatMode == .one, !isFMMode {
             scrobbled = false
             historySession = nil
+            if usesAppleMusicWebPlayer {
+                progress = 0
+                updateLyricsCursor(at: 0)
+                lyricsCursor.seekRevision &+= 1
+                isPlaying = true
+                if let track = currentTrack { scrobbleStartIfNeeded(track) }
+                NowPlayingManager.shared.updateElapsed(0, rate: 1)
+                let generation = resolveGeneration
+                let track = currentTrack
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let replayed = await AppleMusicWebPlayer.shared.replayCurrentTrack()
+                    guard !replayed, self.resolveGeneration == generation,
+                          self.usesAppleMusicWebPlayer, self.isPlaying, let track else { return }
+                    self.startPlaying(track, followsPlatformOrder: false)
+                }
+                return
+            }
             if hasLocalFile {
                 progress = 0
                 engine.play(deck: activeDeck, from: 0)
@@ -1424,6 +1585,16 @@ final class PlayerService: ObservableObject {
         stemPrerenderStable = nil
     }
 
+    private func stopAppleMusicWebPlayer() {
+        appleMusicNowPlayingRefresh?.cancel()
+        appleMusicNowPlayingRefresh = nil
+        if usesAppleMusicWebPlayer || appleMusicWebLoaded {
+            usesAppleMusicWebPlayer = false
+            appleMusicWebLoaded = false
+            AppleMusicWebPlayer.shared.stop()
+        }
+    }
+
     /// - Parameter followsPlatformOrder: false once the platform is chosen, by
     ///   the user or by the account order, so the song plays as given.
     private func startPlaying(_ track: Track,
@@ -1442,6 +1613,7 @@ final class PlayerService: ObservableObject {
         releaseOfflineLease()
         // Any armed hand-over is void: this is a hard track change.
         disarmTransition()
+        stopAppleMusicWebPlayer()
         engine.stop(deck: activeDeck.other)
         deckFiles[activeDeck.other] = nil
         prefetchTask?.cancel()
@@ -1511,6 +1683,128 @@ final class PlayerService: ObservableObject {
         trackResolution = (generation, resolution)
         Task {
             await loadLyrics(for: track, generation: generation)
+        }
+    }
+
+    /// Plays a signed-in Apple Music track directly via `AppleMusicWebPlayer` (MusicKit JS v3
+    /// + WebKit native FairPlay DRM) instead of cross-platform replacement or 30s previews.
+    private func playWithAppleMusicWebPlayer(_ track: Track, generation: Int, resumeAt: TimeInterval) async {
+        guard generation == resolveGeneration, currentTrack?.id == track.id else { return }
+
+        usesAppleMusicWebPlayer = true
+        appleMusicWebLoaded = false
+        isBuffering = true
+
+        AppleMusicWebPlayer.shared.onStateChanged = { [weak self] update in
+            guard let self, self.resolveGeneration == generation,
+                  self.currentTrack?.id == track.id, self.usesAppleMusicWebPlayer else { return }
+            if update.duration > 0, abs(update.duration - self.duration) > 0.5 {
+                self.duration = update.duration
+                NowPlayingManager.shared.reassert(
+                    duration: update.duration,
+                    elapsed: update.position,
+                    rate: self.isPlaying ? 1 : 0
+                )
+            }
+            if update.isPreview && !self.isTrial {
+                self.isTrial = true
+                ToastCenter.shared.show(String(localized: "Apple Music 当前仅可试听 30 秒（可能因订阅未生效或地区版权限制）"))
+            }
+            if self.appleMusicWebLoaded {
+                self.isBuffering = update.state.isBuffering
+            }
+        }
+        AppleMusicWebPlayer.shared.onTrackEnded = { [weak self] in
+            guard let self, self.resolveGeneration == generation,
+                  self.currentTrack?.id == track.id, self.usesAppleMusicWebPlayer else { return }
+            self.handleItemEnded()
+        }
+        AppleMusicWebPlayer.shared.onError = { [weak self] message in
+            guard let self, self.resolveGeneration == generation,
+                  self.currentTrack?.id == track.id, self.usesAppleMusicWebPlayer else { return }
+            if self.appleMusicWebLoaded {
+                self.isBuffering = false
+                self.isPlaying = false
+                NowPlayingManager.shared.updateElapsed(self.livePlaybackTime, rate: 0)
+                ToastCenter.shared.show(message)
+            }
+        }
+
+        do {
+            let result = try await AppleMusicWebPlayer.shared.play(
+                track: track,
+                resumeAt: resumeAt,
+                volume: volume
+            )
+            guard generation == resolveGeneration, currentTrack?.id == track.id, usesAppleMusicWebPlayer else { return }
+
+            consecutiveFailures = 0
+            appleMusicWebLoaded = true
+            isBuffering = false
+            servedQuality = AudioQuality.exhigh.rawValue
+            servedQishuiQualityOption = nil
+            unblockSource = nil
+            externalQualityTitle = nil
+            currentUnblockSourceID = nil
+            isTrial = result.isPreview
+            if result.duration > 0 {
+                duration = result.duration
+            }
+            progress = resumeAt
+            AudioSpectrum.shared.reset()
+            scrobbleStartIfNeeded(track)
+            PlaybackJournal.note(
+                "now playing id=\(track.id) level=exhigh appleMusicWeb playedID=\(result.playedID)"
+                + (result.isPreview ? " preview" : "")
+            )
+            NowPlayingManager.shared.updateMetadata(for: track, duration: duration)
+            NowPlayingManager.shared.updateElapsed(progress, rate: isPlaying ? 1 : 0)
+
+            appleMusicNowPlayingRefresh?.cancel()
+            appleMusicNowPlayingRefresh = Task { @MainActor [weak self] in
+                for delay in [600, 1_800] {
+                    try? await Task.sleep(for: .milliseconds(delay))
+                    guard !Task.isCancelled, let self,
+                          self.resolveGeneration == generation,
+                          self.currentTrack?.id == track.id,
+                          self.usesAppleMusicWebPlayer else { return }
+                    NowPlayingManager.shared.reassert(
+                        duration: self.duration,
+                        elapsed: self.livePlaybackTime,
+                        rate: self.isPlaying ? 1 : 0
+                    )
+                }
+            }
+
+            if result.isPreview {
+                ToastCenter.shared.show(String(localized: "Apple Music 当前仅可试听 30 秒（可能因订阅未生效或地区版权限制）"))
+            }
+            scheduleLyricsResync()
+            schedulePrefetch()
+        } catch is CancellationError {
+            return
+        } catch AppleMusicWebPlayerError.cancelled {
+            return
+        } catch let error as AppleMusicWebPlayerError where error == .notAuthorized || error == .notSignedIn {
+            guard generation == resolveGeneration, currentTrack?.id == track.id else { return }
+            stopAppleMusicWebPlayer()
+            isBuffering = false
+            isPlaying = false
+            NowPlayingManager.shared.updateElapsed(progress, rate: 0)
+            ToastCenter.shared.show(error.localizedDescription)
+        } catch {
+            guard generation == resolveGeneration, currentTrack?.id == track.id else { return }
+            stopAppleMusicWebPlayer()
+            isBuffering = false
+            ToastCenter.shared.show(error.localizedDescription)
+            consecutiveFailures += 1
+            guard isPlaying else { return }
+            if consecutiveFailures < 5 {
+                advanceToNext(userInitiated: false)
+            } else {
+                isPlaying = false
+                NowPlayingManager.shared.updateElapsed(progress, rate: 0)
+            }
         }
     }
 
@@ -1675,13 +1969,6 @@ final class PlayerService: ObservableObject {
             return
         }
         guard generation == resolveGeneration else { return }
-        // A cached copy good enough for the wanted tier plays without asking
-        // the network at all.
-        if !usesOfflineQueue, let cached = await cachedSource(for: track, official: official) {
-            guard generation == resolveGeneration else { return }
-            if await playCached(cached, for: track, generation: generation, resumeAt: resumeAt) { return }
-            guard generation == resolveGeneration else { return }
-        }
         if usesOfflineQueue {
             // Without a network, the cache is the last place to look.
             if let cached = await EngineAudioCache.shared.cachedFileURL(trackID: track.id) {
@@ -1692,6 +1979,18 @@ final class PlayerService: ObservableObject {
             guard generation == resolveGeneration else { return }
             unavailableOffline(track, generation: generation)
             return
+        }
+        // Signed-in Apple Music tracks play full-length directly through AppleMusicWebPlayer.
+        if shouldUseAppleMusicWebPlayer(for: track) {
+            await playWithAppleMusicWebPlayer(track, generation: generation, resumeAt: resumeAt)
+            return
+        }
+        // A cached copy good enough for the wanted tier plays without asking
+        // the network at all.
+        if let cached = await cachedSource(for: track, official: official) {
+            guard generation == resolveGeneration else { return }
+            if await playCached(cached, for: track, generation: generation, resumeAt: resumeAt) { return }
+            guard generation == resolveGeneration else { return }
         }
         let resolved = await resolveSource(for: track, excluding: attemptedUnblockSources, official: official,
                                            onFailure: { failure = $0 })
@@ -2037,6 +2336,15 @@ final class PlayerService: ObservableObject {
             AutoMixDebugModel.shared.clearNext()
             return
         }
+        if shouldUseAppleMusicWebPlayer(for: target) {
+            AutoMixDebugModel.shared.setNextTitle(target.name, stage: .deferred("Apple Music web playback"))
+            AppleMusicWebPlayer.shared.warmUpIfSignedIn()
+            return
+        }
+        if usesAppleMusicWebPlayer {
+            AutoMixDebugModel.shared.setNextTitle(target.name, stage: .deferred("Apple Music web playback active"))
+            return
+        }
         AutoMixDebugModel.shared.setNextTitle(target.name, stage: .resolving)
         if target.id == currentTrack?.id, deckLoaded, !hasLocalFile {
             AutoMixDebugModel.shared.setNextStage(
@@ -2093,6 +2401,7 @@ final class PlayerService: ObservableObject {
     /// nil (they can't be cached, so they can't be armed either), and the
     /// slow whole-file Qishui source waits until the song actually plays.
     private func resolveForPrefetch(_ track: Track) async -> ResolvedSource? {
+        if shouldUseAppleMusicWebPlayer(for: track) { return nil }
         // The same order as playback: a good-enough cache copy needs no
         // network, and "always highest" asks only the platform first.
         var official: PlaybackSourceResolver.Official?
@@ -3680,6 +3989,7 @@ final class PlayerService: ObservableObject {
 
     private func stopForOffline() {
         disarmTransition()
+        stopAppleMusicWebPlayer()
         engine.stop(deck: activeDeck)
         deckFiles[activeDeck] = nil
         deckLoaded = false
@@ -3772,8 +4082,8 @@ final class PlayerService: ObservableObject {
 
     private func samplePlaybackReporting() {
         guard !isScrubbing else { return }
-        samplePlaybackReporting(position: engine.position(of: activeDeck),
-            advancing: isPlaying && !isBuffering && deckLoaded)
+        samplePlaybackReporting(position: livePlaybackTime,
+            advancing: isPlaying && !isBuffering && (deckLoaded || appleMusicWebLoaded))
     }
 
 
@@ -3789,7 +4099,7 @@ final class PlayerService: ObservableObject {
     private func scrobbleStartIfNeeded(_ track: Track) {
         localHistory.begin(track)
         if !isTrial { cloudHistoryReporter.begin(track) }
-        kugouReporter.begin(track: track, position: engine.position(of: activeDeck))
+        kugouReporter.begin(track: track, position: livePlaybackTime)
         guard historySession == nil else { return }
         let sourceID = source.sourceID > 0 ? source.sourceID : track.album.id
         historySession = historyReporter.start(trackID: track.id, sourceID: sourceID,
@@ -3800,7 +4110,7 @@ final class PlayerService: ObservableObject {
         cloudHistoryReporter.finish()
         localHistory.finish()
         if source.qishuiFeed != nil { qishuiContinuation.record(currentTrack, position: progress) }
-        kugouReporter.finish(position: engine.position(of: activeDeck), completed: completed)
+        kugouReporter.finish(position: livePlaybackTime, completed: completed)
         guard let session = historySession, !scrobbled else { return }
         scrobbled = true
         historyReporter.finish(session, playbackTime: progress, duration: duration, completed: completed)
@@ -4420,7 +4730,7 @@ final class PlayerService: ObservableObject {
 
     func finishPlaybackReporting() async {
         pause()
-        kugouReporter.finish(position: engine.position(of: activeDeck), completed: false)
+        kugouReporter.finish(position: livePlaybackTime, completed: false)
         await kugouReporter.waitForPendingSubmissions(timeout: 3)
     }
 

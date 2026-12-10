@@ -993,6 +993,15 @@ final class PlatformMusicAPI {
             try MusicProviderContext.shared.check(ticket)
             return options
         }
+        if item.source == .appleMusic {
+            guard AppleMusicAuth.shared.isLoggedIn else { return [] }
+            return [
+                AudioQualityOption(
+                    quality: .exhigh,
+                    title: AudioQualityOption.unifiedTitle(quality: .exhigh, bitrate: 256_000)
+                ),
+            ]
+        }
         guard let mid = item.qqMid else { return [] }
         let bitrates = (try? await QQMusicAPI.shared.averageBitrates(songmid: mid)) ?? [:]
         try MusicProviderContext.shared.check(ticket)

@@ -174,7 +174,13 @@ struct AppleMusicLoginPanel: View {
         statusIsError = false
         webErrorMessage = nil
         webSession?.close()
-        let session = AppleMusicWebLoginSession(storefront: storefront.rawValue)
+        if !addsAccount {
+            AppleMusicWebPlayer.shared.teardownForInteractiveLogin()
+        }
+        let session = AppleMusicWebLoginSession(
+            storefront: storefront.rawValue,
+            usesPersistentStore: !addsAccount
+        )
         webSession = session
         showWebLogin = true
         session.start()
@@ -229,6 +235,9 @@ struct AppleMusicLoginPanel: View {
                 }
                 showWebLogin = false
                 closeWebLogin()
+                if !addsAccount {
+                    AppleMusicWebPlayer.shared.warmUpIfSignedIn()
+                }
                 done()
             } catch is CancellationError {
                 return

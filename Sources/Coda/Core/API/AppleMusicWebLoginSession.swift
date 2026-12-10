@@ -5,9 +5,160 @@ import Combine
 import Foundation
 import WebKit
 
-/// One isolated WebKit session for interactive Apple ID sign-in on `music.apple.com`.
-/// Uses a non-persistent cookie store so accounts stay isolated and no session residue
-/// remains on disk after sign-in completes or is cancelled.
+/// Persistent WebKit data store shared between interactive Apple Music web login
+/// (`AppleMusicWebLoginSession`) and background MusicKit JS playback (`AppleMusicWebPlayer`),
+/// keeping FairPlay DRM sessions, Apple ID cookies, and `music.apple.com` storage intact
+/// across app launches without leaking into unrelated WebViews.
+@MainActor
+enum AppleMusicWebDataStore {
+    enum CookieSyncOutcome: Equatable, Sendable {
+        case alreadyMatched
+        case seeded
+        case replacedAndSeeded
+        case skippedInvalidToken
+    }
+
+    private static let storeIdentifier = UUID(uuidString: "A7B48E4D-6F21-4B09-9C63-8D51E2A74C10")!
+
+    static func shared() -> WKWebsiteDataStore {
+        #if os(macOS)
+        return WKWebsiteDataStore(forIdentifier: storeIdentifier)
+        #else
+        if #available(iOS 17.0, *) {
+            return WKWebsiteDataStore(forIdentifier: storeIdentifier)
+        }
+        return WKWebsiteDataStore.default()
+        #endif
+    }
+
+    /// Removes stored Apple Music cookies, localStorage, and WebKit records from the shared store.
+    static func clearAppleMusicData(in store: WKWebsiteDataStore? = nil) async {
+        let target = store ?? shared()
+        let allTypes = WKWebsiteDataStore.allWebsiteDataTypes()
+
+        #if os(macOS)
+        let usesDedicatedStore = true
+        #else
+        let usesDedicatedStore: Bool
+        if #available(iOS 17.0, *) {
+            usesDedicatedStore = true
+        } else {
+            usesDedicatedStore = false
+        }
+        #endif
+
+        if usesDedicatedStore && store == nil {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                target.removeData(ofTypes: allTypes, modifiedSince: .distantPast) {
+                    continuation.resume()
+                }
+            }
+            return
+        }
+
+        let records = await withCheckedContinuation { (continuation: CheckedContinuation<[WKWebsiteDataRecord], Never>) in
+            target.fetchDataRecords(ofTypes: allTypes) { records in
+                continuation.resume(returning: records)
+            }
+        }
+        let matching = records.filter { isAppleMusicRecordName($0.displayName) }
+        if !matching.isEmpty {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                target.removeData(ofTypes: allTypes, for: matching) {
+                    continuation.resume()
+                }
+            }
+        }
+        let cookies = await allCookies(in: target)
+        for cookie in cookies where isAppleMusicCookieDomain(cookie.domain) {
+            await deleteCookie(cookie, in: target)
+        }
+    }
+
+    /// Ensures the shared WebKit store carries `media-user-token` for `music.apple.com`:
+    /// - If the exact token already exists (e.g. from interactive web login), preserves all
+    ///   Apple ID / MusicKit cookies and storage untouched.
+    /// - If a different account's token exists, clears stale Apple Music web data first, then seeds.
+    /// - If no token exists yet (e.g. manual token paste or upgrade from an older build), seeds it.
+    @discardableResult
+    static func syncMediaUserToken(_ rawToken: String, in store: WKWebsiteDataStore? = nil) async -> CookieSyncOutcome {
+        let normalized = AppleMusicAuth.normalizeUserToken(rawToken)
+        guard normalized.count >= 40 else { return .skippedInvalidToken }
+        let target = store ?? shared()
+        let cookies = await allCookies(in: target)
+        if let existing = AppleMusicWebLoginSession.extractMediaUserToken(from: cookies) {
+            if existing == normalized {
+                return .alreadyMatched
+            }
+            await clearAppleMusicData(in: target)
+            if let cookie = makeMediaUserTokenCookie(token: normalized) {
+                await setCookie(cookie, in: target)
+            }
+            return .replacedAndSeeded
+        }
+        if let cookie = makeMediaUserTokenCookie(token: normalized) {
+            await setCookie(cookie, in: target)
+        }
+        return .seeded
+    }
+
+    static func allCookies(in store: WKWebsiteDataStore) async -> [HTTPCookie] {
+        await withCheckedContinuation { continuation in
+            store.httpCookieStore.getAllCookies { cookies in
+                continuation.resume(returning: cookies)
+            }
+        }
+    }
+
+    private static func setCookie(_ cookie: HTTPCookie, in store: WKWebsiteDataStore) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            store.httpCookieStore.setCookie(cookie) {
+                continuation.resume()
+            }
+        }
+    }
+
+    private static func deleteCookie(_ cookie: HTTPCookie, in store: WKWebsiteDataStore) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            store.httpCookieStore.delete(cookie) {
+                continuation.resume()
+            }
+        }
+    }
+
+    // MARK: - Pure helpers (unit-tested)
+
+    nonisolated static func makeMediaUserTokenCookie(token: String, now: Date = Date()) -> HTTPCookie? {
+        let normalized = AppleMusicAuth.normalizeUserToken(token)
+        guard normalized.count >= 40 else { return nil }
+        return HTTPCookie(properties: [
+            .name: "media-user-token",
+            .value: normalized,
+            .domain: ".music.apple.com",
+            .path: "/",
+            .secure: "TRUE",
+            .expires: now.addingTimeInterval(180 * 86_400),
+        ])
+    }
+
+    nonisolated static func isAppleMusicRecordName(_ name: String) -> Bool {
+        let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower == "apple.com" || lower.hasSuffix(".apple.com")
+            || lower == "icloud.com" || lower.hasSuffix(".icloud.com")
+            || lower == "mzstatic.com" || lower.hasSuffix(".mzstatic.com")
+    }
+
+    nonisolated static func isAppleMusicCookieDomain(_ domain: String) -> Bool {
+        let cleaned = domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+        return isAppleMusicRecordName(cleaned)
+    }
+}
+
+/// Interactive WebKit session for Apple ID sign-in on `music.apple.com`.
+/// Uses the shared persistent `AppleMusicWebDataStore` by default so the full Apple Music
+/// web session (cookies + MusicKit JS storage) carries straight into `AppleMusicWebPlayer`
+/// for full-length FairPlay playback; pass `usesPersistentStore: false` when adding a
+/// secondary account without disturbing the active session.
 @MainActor
 final class AppleMusicWebLoginSession: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
     struct CapturedCredential: Equatable, Sendable {
@@ -34,13 +185,13 @@ final class AppleMusicWebLoginSession: NSObject, ObservableObject, WKNavigationD
     private var closed = false
     private var lastKnownStorefront: String?
 
-    init(storefront: String = "cn") {
+    init(storefront: String = "cn", usesPersistentStore: Bool = true) {
         let sf = AppleMusicAuth.normalizeStorefront(storefront) ?? "cn"
         self.storefront = sf
         self.lastKnownStorefront = sf
 
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = usesPersistentStore ? AppleMusicWebDataStore.shared() : .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
         #if os(iOS)
         configuration.defaultWebpagePreferences.preferredContentMode = .desktop
